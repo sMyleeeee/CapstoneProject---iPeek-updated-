@@ -1,5 +1,6 @@
 import logging
 import re
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -10,7 +11,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import create_access_token, generate_password, hash_password, verify_password
-from config import LOGIN_RATE_LIMIT
+from config import LOGIN_RATE_LIMIT, REFRESH_RATE_LIMIT
 from database import get_db
 from dependencies import get_current_user
 from models import College, RoleEnum, User
@@ -31,6 +32,10 @@ logger = logging.getLogger(__name__)
 # Identical for unknown, deactivated and existing accounts so the endpoint
 # can never be used to discover which addresses have an account.
 RESET_REQUEST_MESSAGE = "If the account exists, a code was sent."
+
+# Stored on users.terms_version for self-registered accounts only. Bump this
+# when the terms text changes; it is never returned by the API.
+CURRENT_TERMS_VERSION = "1"
 
 
 @router.get("/colleges", response_model=list[CollegeRefOut])
@@ -95,6 +100,11 @@ async def register(user_in: UserCreate, db: AsyncSession = Depends(get_db)):
     Students MUST pick a known college: `department` has to resolve to one
     of the seeded colleges (GET /auth/colleges) or the request is a 400.
     Librarians are not tied to a college and are exempt.
+
+    `accepted_terms` must be explicitly true (missing or false is a 422); the
+    acceptance timestamp and version are stored on the user row and are never
+    returned or logged. Admin-created accounts bypass this flow and keep both
+    columns NULL.
     """
     try:
         role = determine_role_from_email(user_in.email)
@@ -143,6 +153,8 @@ async def register(user_in: UserCreate, db: AsyncSession = Depends(get_db)):
         # Canonical college name for students (validated above);
         # librarians may keep free text or nothing at all.
         department=department,
+        terms_accepted_at=datetime.now(timezone.utc),
+        terms_version=CURRENT_TERMS_VERSION,
     )
     db.add(user)
 
@@ -208,6 +220,30 @@ async def login(
         data={"sub": str(user.id), "role": user.role.value, "sid": uuid4().hex}
     )
     return Token(access_token=access_token, role=user.role, fullname=user.fullname)
+
+
+@router.post("/refresh", response_model=Token)
+@limiter.limit(REFRESH_RATE_LIMIT)
+async def refresh(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    """Optional sliding session: accepts a STILL-VALID token from an active
+    user and returns a new token with a fresh expiry inside the same window.
+
+    There is no refresh token and no server-side session store: this is not
+    a new credential, it only re-issues the same claims for a caller whose
+    current token has not expired. get_current_user rejects a missing,
+    invalid or expired token (401), a deactivated account (401) and a
+    legacy faculty account (403), so none of them can slide a session."""
+    access_token = create_access_token(
+        data={"sub": str(current_user.id), "role": current_user.role.value, "sid": uuid4().hex}
+    )
+    return Token(
+        access_token=access_token,
+        role=current_user.role,
+        fullname=current_user.fullname,
+    )
 
 
 def _with_college(user: User) -> UserOut:

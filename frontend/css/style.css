@@ -1372,7 +1372,7 @@ select.form-input        { cursor: pointer; }
 .sig-icon { font-size: 1.3rem; margin-bottom: 5px; }
 .sig-name { font-size: 0.76rem; font-weight: 600; color: var(--muted); }
 
-.form-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; }
+.form-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; flex-wrap: wrap; gap: 10px; }
 
 #discrepancyPanel { display: block; }
 
@@ -1946,6 +1946,62 @@ button.drop-zone > span { display: block; }
 
 .login-foot a { color: var(--accent-dk); font-weight: 600; }
 .login-foot a:hover { color: var(--primary); }
+
+/* Registration terms acceptance (index.html) */
+.terms-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 4px 0 14px;
+}
+
+.terms-agree {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.terms-agree input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.terms-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--accent-dk);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.terms-link:hover { color: var(--primary); }
+
+.terms-modal-box {
+  width: 100%;
+  max-width: 560px;
+}
+
+.terms-list {
+  margin: 4px 0 0;
+  padding-left: 22px;
+  font-size: 0.84rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.terms-list li { margin-bottom: 8px; }
 
 .err-box {
   background: #FFEBEE;

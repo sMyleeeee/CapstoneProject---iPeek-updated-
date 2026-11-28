@@ -20,7 +20,6 @@
     <div class="nav-right">
       <a href="profile.html" class="avatar" id="avatarEl" title="View Profile"></a>
       <span class="role-pill" id="rolePill"></span>
-      <button class="btn btn-ghost btn-sm" onclick="logout()">Sign Out</button>
     </div>
   </nav>
 
@@ -127,13 +126,5 @@
   <script src="js/pillnav.js"></script>
   <script src="js/motion.js"></script>
   <script src="js/profile.js"></script>
-
-  <script>
-    async function logout() {
-      try { await apiLogout(); } catch {}
-      sessionStorage.clear();
-      window.location.replace("index.html");
-    }
-  </script>
 </body>
 </html>

@@ -13,16 +13,24 @@ let currentUser = null; /* full profile object from apiMe(), refreshed after sav
 /* ── Page guard ──────────────────────────────────────────────────────────── */
 
 async function initNav() {
+  let current = null;
+  const applyIdentity = me => {
+    applyNav(me.role);
+    const avatar = document.getElementById("avatarEl");
+    const rolePill = document.getElementById("rolePill");
+    if (avatar) avatar.textContent = (me.full_name || me.username || "User").substring(0, 2).toUpperCase();
+    if (rolePill) rolePill.textContent = me.role.charAt(0).toUpperCase() + me.role.slice(1);
+  };
   try {
-    currentUser = await apiMe();
-    applyNav(currentUser.role);
-    populateProfile(currentUser);
-    await loadProfileColleges();
-    saveOriginalValues();
+    current = await apiSessionUser(applyIdentity);
   } catch {
-    window.location.replace("index.html");
+    apiLoginRedirect();
     return;
   }
+  currentUser = current;
+  populateProfile(currentUser);
+  await loadProfileColleges();
+  saveOriginalValues();
   document.body.style.visibility = "visible";
 }
 initNav();
@@ -141,7 +149,6 @@ async function saveChanges() {
     currentUser = updated;
     populateProfile(updated);
     saveOriginalValues();
-    sessionStorage.setItem("uid", fullName);
   } catch (e) {
     toast(`Failed to save profile: ${e.message}`, "error");
     return; /* don't attempt password change if the basic save failed */

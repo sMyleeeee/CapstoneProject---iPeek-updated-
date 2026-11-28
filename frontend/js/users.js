@@ -12,20 +12,23 @@ let usersCache = [];
 let pendingConfirmAction = null;
 
 async function initPage() {
-  try {
-    const me = await apiMe();
-    if (me.role !== "librarian") {
-      window.location.replace(landingPage(me)); return;
-    }
+  const applyIdentity = me => {
     applyNav(me.role);
-    document.body.style.visibility = "visible";
     const avatarEl = document.getElementById("avatarEl");
     const rolePill = document.getElementById("rolePill");
     if (avatarEl) avatarEl.textContent = (me.full_name || me.username).substring(0, 2).toUpperCase();
-    if (rolePill) rolePill.textContent = "Librarian";
+    if (rolePill) rolePill.textContent = me.role === "librarian" ? "Librarian" : me.role;
+  };
+  let me;
+  try {
+    me = await apiSessionUser(applyIdentity);
   } catch {
-    window.location.replace("index.html"); return;
+    apiLoginRedirect(); return;
   }
+  if (me.role !== "librarian") {
+    window.location.replace(landingPage(me)); return;
+  }
+  document.body.style.visibility = "visible";
 
   document.getElementById("includeInactive").addEventListener("change", loadUsers);
   await loadUsers();

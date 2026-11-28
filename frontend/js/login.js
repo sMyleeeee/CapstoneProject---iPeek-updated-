@@ -31,6 +31,7 @@ function showRegister() {
   document.getElementById("loginPanel").style.display    = "none";
   document.getElementById("registerPanel").style.display = "block";
   document.getElementById("otpPanel").style.display       = "none";
+  syncTermsGate();
 }
 
 function showOtpStep(email) {
@@ -64,13 +65,9 @@ async function login() {
   btn.textContent = "Signing in...";
 
   try {
-    const result = await apiLogin(uid, pwd);
+    await apiLogin(uid, pwd);
 
-    // Display-only — carries no authority. Every protected backend
-    // route checks the real JWT via require_role(), not this value.
-    sessionStorage.setItem("role", result.role);
-    sessionStorage.setItem("uid",  result.full_name || uid);
-
+    // apiMe() caches the user for instant paint on the landing page.
     const me = await apiMe();
     window.location.href = landingPage(me);
 
@@ -97,6 +94,11 @@ async function sendOtp() {
 
   if (!dept) { showErr("regErr", "Please select your college."); return; }
 
+  if (!document.getElementById("regTerms").checked) {
+    showErr("regErr", "Please read and agree to the Terms and Agreement.");
+    return;
+  }
+
   // Non-secret details only — NO password is collected or chosen here.
   // The server generates one after OTP verification and emails it.
   pendingRegistration = {
@@ -119,6 +121,7 @@ async function sendOtp() {
   } finally {
     btn.disabled = false;
     btn.textContent = "Send Verification Code";
+    syncTermsGate();
   }
 }
 
@@ -133,6 +136,12 @@ async function verifyAndRegister() {
     return;
   }
 
+  if (!document.getElementById("regTerms").checked) {
+    showRegister();
+    showErr("regErr", "Please read and agree to the Terms and Agreement.");
+    return;
+  }
+
   if (!/^\d{6}$/.test(code)) {
     showErr("otpErr", "Please enter the 6-digit verification code.");
     return;
@@ -144,8 +153,9 @@ async function verifyAndRegister() {
   try {
     await apiVerifyOtp(pendingEmail, code);
     // No password is sent — the server generates one after verification
-    // and emails it to the verified address.
-    await apiRegister(pendingRegistration);
+    // and emails it to the verified address. Terms acceptance is sent only
+    // with this request and is never stored in the browser.
+    await apiRegister({ ...pendingRegistration, accepted_terms: true });
 
     const registeredEmail = pendingEmail;
     pendingEmail = null;
@@ -175,6 +185,36 @@ function showErr(boxId, msg) {
   const el = document.getElementById(boxId);
   el.textContent   = msg;
   el.style.display = "block";
+}
+
+/* ── Registration terms ─────────────────────────────────────────────── */
+
+/** Keeps the registration submit disabled until the box is checked. */
+function syncTermsGate() {
+  const box = document.getElementById("regTerms");
+  const btn = document.getElementById("sendCodeBtn");
+  if (btn) btn.disabled = !(box && box.checked);
+}
+
+function openTerms() {
+  const modal = document.getElementById("termsModal");
+  const trigger = document.getElementById("openTermsLink");
+  if (!modal) return;
+  // Focus the link first so the native dialog restores focus here on close.
+  trigger?.focus({ preventScroll: true });
+  modal.style.display = "flex";
+  uiDialog.open("termsModal", closeTerms, trigger);
+}
+
+function closeTerms() {
+  const modal = document.getElementById("termsModal");
+  if (!modal) return;
+  modal.style.display = "none";
+  uiDialog.close("termsModal");
+  // Native dialog focus restoration can land on <body>; return to the link.
+  setTimeout(() => {
+    document.getElementById("openTermsLink")?.focus({ preventScroll: true });
+  }, 60);
 }
 async function loadColleges() {
   const select = document.getElementById("regDept"); const previous = select.value;
@@ -231,7 +271,7 @@ async function initializeHome() {
   if (_getToken()) {
     try { window.location.replace(landingPage(await apiMe())); return; }
     catch (error) {
-      if (error.status === 403) sessionStorage.clear();
+      if (error.status === 401 || error.status === 403) clearClientState();
       showErr("loginErr", error.message);
     }
   }
@@ -239,3 +279,14 @@ async function initializeHome() {
 }
 initializeHome();
 if (new URLSearchParams(window.location.search).has("expired")) showErr("loginErr", "Your session expired. Please log in again.");
+
+/* Registration terms wiring: checkbox gates submit, link opens the modal. */
+{
+  const termsBox  = document.getElementById("regTerms");
+  const termsLink = document.getElementById("openTermsLink");
+  const termsClose = document.getElementById("closeTermsBtn");
+  if (termsBox) termsBox.addEventListener("change", syncTermsGate);
+  if (termsLink) termsLink.addEventListener("click", (e) => { e.preventDefault(); openTerms(); });
+  if (termsClose) termsClose.addEventListener("click", closeTerms);
+  syncTermsGate();
+}

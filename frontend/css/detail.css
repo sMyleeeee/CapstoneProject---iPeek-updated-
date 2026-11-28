@@ -889,7 +889,7 @@
   }
 
   /* Hide these headings and help text to make room for content. */
-  .detail-dialog .insights-header,
+  .detail-dialog .insights-header > div,
   .detail-dialog .composer-heading,
   .detail-dialog #refineHelp {
     display: none;
@@ -914,10 +914,90 @@
     transform: none;
   }
 }
+/* Reader note and state spacing inside the analysis panel. */
+.insights-scroll > .insight-note { margin-bottom: 10px; }
+.reader-progress { position: sticky; top: 0; z-index: 1; display: flex; justify-content: flex-end; padding: 2px 0 10px; background: var(--bg); }
+.card.reader-state .btn { margin-top: 10px; }
+
+/* Icon-only full-screen control, same small ghost-button treatment. */
+.reader-full-btn { justify-content: center; width: 32px; height: 32px; padding: 5px; }
+.reader-icon-exit,
+.reader-full-btn[aria-pressed="true"] .reader-icon-expand { display: none; }
+.reader-full-btn[aria-pressed="true"] .reader-icon-exit { display: block; }
+
 /* Page pixels arrive only from authenticated Blob fetches, never a PDF embed. */
-.watermarked-pages { user-select: none; -webkit-user-select: none; min-width: 0; }
+.watermarked-pages {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+  cursor: default;
+  min-width: 0;
+}
+.watermarked-pages * {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
 .reader-page { width: 100%; margin: 18px 0; background: #fff; border: 1px solid var(--border); overflow: hidden; }
 .reader-page > p { padding: 16px; }
 .reader-page img { display: block; width: 100%; height: auto; pointer-events: none; -webkit-user-drag: none; }
 .reader-page button { margin: 16px; }
-@media print { .watermarked-pages { display: none !important; } }
+
+/* Expanded reader: fill the viewport below the navigation bar, not the whole screen. */
+.detail-dialog.reader-faux-open {
+  top: calc(var(--reader-offset, 0px) + 60px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--bg);
+  transform: none;
+}
+.detail-dialog.reader-faux-open .detail-workspace { padding: 0; }
+.detail-dialog.reader-faux-open .overlay-close,
+.detail-dialog.reader-faux-open .reader-tabs,
+.detail-dialog.reader-faux-open .paper-panel { display: none; }
+.detail-dialog.reader-faux-open .reader-columns { display: block; height: 100%; }
+.detail-dialog.reader-faux-open .analysis-workspace { height: 100%; }
+.detail-dialog.reader-faux-open .insights-panel {
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: var(--bg);
+}
+.insights-panel.reader-faux-fullscreen {
+  position: fixed;
+  top: calc(var(--reader-offset, 0px) + 60px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: var(--bg);
+}
+@media (max-width: 768px) {
+  .detail-dialog.reader-faux-open,
+  .insights-panel.reader-faux-fullscreen { top: calc(var(--reader-offset, 0px) + 52px); }
+}
+
+/* The reader is never printed; the notice replaces it. */
+.reader-print-notice { display: none; }
+@media print {
+  .watermarked-pages,
+  .reader-progress,
+  .insights-header,
+  #consentNotice,
+  .overlay-close,
+  .reading-toolbar,
+  .paper-panel,
+  .reader-tabs { display: none !important; }
+  .reader-print-notice { display: block !important; }
+}

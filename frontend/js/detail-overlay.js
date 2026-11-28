@@ -6,6 +6,20 @@
   let originCard = null, scrollY = 0, savedBodyStyle = '', background = [];
   const isDetail = () => location.pathname.endsWith('/detail.html');
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /* Only known app pages are valid return targets; detail.html is excluded. */
+  const RETURN_PAGES = new Set([
+    'index.html', 'ask.html', 'browse.html', 'dashboard.html', 'my-submissions.html',
+    'upload.html', 'review.html', 'profile.html', 'users.html',
+  ]);
+  function safeReturnPage(value) {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    let url;
+    try { url = new URL(value, location.href); } catch { return null; }
+    if (url.origin !== location.origin) return null;
+    const page = url.pathname.split('/').pop();
+    if (!RETURN_PAGES.has(page)) return null;
+    return page + url.search + url.hash;
+  }
   history.scrollRestoration = 'manual';
 
   async function ensureDialog() {
@@ -33,7 +47,12 @@
       close.addEventListener('click', requestClose);
       dialog.append(close, main);
       document.body.appendChild(dialog);
-      dialog.addEventListener('cancel', event => { event.preventDefault(); requestClose(); });
+      dialog.addEventListener('cancel', event => {
+        event.preventDefault();
+        // Escape leaves full screen first; only the next Escape closes the modal.
+        if (window.iPeekDetail?.exitReaderFullscreen?.()) return;
+        requestClose();
+      });
       dialog.addEventListener('keydown', event => {
         if (event.key !== 'Tab') return;
         const controls = [...dialog.querySelectorAll('a[href], button, input, textarea, select, summary, [tabindex="0"]')]
@@ -66,8 +85,24 @@
     if (originCard?.isConnected) originCard.focus({preventScroll: true});
   }
   function requestClose() {
-    if (browseMounted && history.state?.detailMount === mountId) history.go(-history.state.detailDepth);
-    else location.assign('ask.html');
+    // Mounted overlay: step back over exactly the entries the overlay added.
+    if (browseMounted && history.state?.detailMount === mountId) {
+      history.go(-history.state.detailDepth);
+      return;
+    }
+    // Direct entry: an explicit returnTo wins, then the same-origin referrer.
+    const requested = safeReturnPage(new URLSearchParams(location.search).get('returnTo'));
+    const referrer = safeReturnPage(document.referrer);
+    const target = requested || referrer;
+    if (target) {
+      // browser Back restores the origin page's own scroll/state; a replace
+      // avoids adding a duplicate history entry when it cannot.
+      if (target === referrer && history.length > 1) history.back();
+      else location.replace(target);
+      return;
+    }
+    if (history.length > 1) history.back();
+    else location.replace('browse.html');
   }
   function hide() {
     ++revision;

@@ -12,19 +12,48 @@
 /* ── Page guard ──────────────────────────────────────────────────────────── */
 
 async function initPage() {
-  try {
-    const me = await apiMe();
-    applyNav(me.role);
+  const applyIdentity = user => {
+    applyNav(user.role);
     const avatarEl = document.getElementById("avatarEl");
     const rolePill = document.getElementById("rolePill");
-    if (avatarEl) avatarEl.textContent = (me.full_name || me.username).substring(0,2).toUpperCase();
-    if (rolePill) rolePill.textContent = me.role.charAt(0).toUpperCase() + me.role.slice(1);
+    if (avatarEl) avatarEl.textContent = (user.full_name || user.username).substring(0,2).toUpperCase();
+    if (rolePill) rolePill.textContent = user.role.charAt(0).toUpperCase() + user.role.slice(1);
+  };
+  try {
+    await apiSessionUser(applyIdentity);
   } catch {
-    window.location.replace("index.html"); return;
+    apiLoginRedirect(); return;
   }
   document.body.style.visibility = "visible";
   await loadSubmissions();
+  restoreListState();
 }
+
+/* ── Return state (sessionStorage only) ─────────────────────────────────── */
+/* Detail pages get returnTo=my-submissions.html; this key restores the list
+   scroll position when that return is a fresh load instead of browser Back. */
+const LIST_STATE_KEY = "ipeek_my_submissions_state";
+
+function saveListState() {
+  try { sessionStorage.setItem(LIST_STATE_KEY, JSON.stringify({ scroll: window.scrollY })); } catch {}
+}
+
+function clearListState() {
+  try { sessionStorage.removeItem(LIST_STATE_KEY); } catch {}
+}
+
+function restoreListState() {
+  let state;
+  try { state = JSON.parse(sessionStorage.getItem(LIST_STATE_KEY) || "null"); } catch { state = null; }
+  if (!state) return;
+  clearListState();
+  if (typeof state.scroll === "number") {
+    requestAnimationFrame(() => window.scrollTo(0, state.scroll));
+  }
+}
+
+/* Browser Back restores the page from cache; drop the unused saved position. */
+addEventListener("pageshow", event => { if (event.persisted) clearListState(); });
 
 initPage();
 
@@ -117,8 +146,10 @@ function renderList(submissions) {
     const footer = document.createElement("div");
     const view = document.createElement("a");
     view.className = "btn btn-ghost btn-sm";
-    view.href = `detail.html?id=${encodeURIComponent(s.id)}`;
+    const params = new URLSearchParams({ id: String(s.id), returnTo: "my-submissions.html" });
+    view.href = `detail.html?${params}`;
     view.textContent = "Read paper";
+    view.addEventListener("click", saveListState);
     footer.appendChild(view);
     card.appendChild(footer);
 
