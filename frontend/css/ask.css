@@ -40,6 +40,18 @@
 .ask-main button:disabled { cursor: not-allowed; opacity: .45; }
 .ask-conversation-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
 .ask-conversation-header h1, .ask-sources h2 { font: 700 1.6rem var(--font-serif); color: var(--primary); }
+/* Librarian-only AI metrics; created by ask.js after a server-confirmed role. */
+.ask-metrics { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 14px; min-width: 0; max-width: 100%; padding: 7px 12px; border: 1px solid #e6dfd2; border-radius: 14px; background: #fffdf8; box-shadow: var(--shadow-sm); overflow-wrap: anywhere; }
+.ask-metrics-judge { padding: 2px 7px; border-radius: 999px; background: #fff1bb; color: var(--primary); font-size: .62rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; white-space: nowrap; }
+.ask-metrics-item { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
+.ask-metrics-name { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: .68rem; font-weight: 600; }
+.ask-metrics-value { color: var(--primary); font-size: .82rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ask-metrics-info { display: inline-grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 1px solid #d9d2c3; border-radius: 50%; background: var(--bg); color: var(--muted); font: 700 .6rem/1 var(--font-sans); cursor: help; }
+.ask-metrics-info:hover { color: var(--primary); background: #fff4c9; }
+.ask-metrics-note { flex-basis: 100%; margin: 0; color: var(--muted); font-size: .68rem; line-height: 1.5; text-align: center; }
+.ask-metrics-message { color: #982f2f; }
+.ask-metrics-retry { margin: 0; }
+.ask-metrics .btn { margin: 0; }
 .ask-main.is-conversation { height: calc(100dvh - 90px); min-height: 600px; justify-content: start; }
 .is-conversation .ask-workspace { flex: 1; max-width: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, .45fr); gap: 28px; }
 .is-conversation .ask-conversation { display: flex; flex-direction: column; gap: 20px; }
@@ -56,6 +68,20 @@
 .ask-prose > * + * { margin-top: 12px; }
 .ask-prose :is(ul, ol) { padding-left: 24px; }
 .ask-citation { color: var(--primary); font-weight: 700; text-decoration: underline; padding: 3px; }
+.ask-table-host { margin-top: 20px; }
+.ask-table-host:empty { display: none; }
+.ask-table-title { font: 700 1.05rem var(--font-serif); color: var(--primary); margin-bottom: 10px; }
+.ask-table-scroll { overflow-x: auto; border: 1px solid #e6dfd2; border-radius: 14px; background: #fffdf8; scrollbar-gutter: stable; }
+.ask-table { width: 100%; min-width: 560px; border-collapse: collapse; font-size: .8rem; line-height: 1.7; }
+.ask-table th, .ask-table td { padding: 11px 13px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.ask-table thead th { background: #f5f1e8; color: var(--primary); font-size: .7rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; border-bottom: 1px solid #e6dfd2; }
+.ask-table tbody + tbody th { border-top: 1px solid #e6dfd2; }
+.ask-table .ask-table-paper-cell { background: #fff9e6; color: var(--primary); font-weight: 600; }
+.ask-table-paper-cell a { color: var(--primary); text-decoration: underline; }
+.ask-table-meta { display: block; margin-top: 3px; color: var(--muted); font-size: .72rem; font-weight: 400; }
+.ask-table td { border-top: 1px solid #f0ebe1; }
+.ask-table-disclaimer { margin-top: 9px; color: var(--muted); font-size: .72rem; line-height: 1.6; }
+.ask-table-notice { margin-top: 14px; }
 .ask-loading { color: var(--muted); }
 .ask-loading::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 10px; background: var(--accent); }
 .ask-error { color: #982f2f; }
@@ -81,8 +107,9 @@
   .ask-suggestions { gap: 10px; margin-top: 20px; }
   .ask-suggestions button { font-size: .75rem; }
   .ask-main.is-conversation { height: calc(100dvh - 60px); min-height: 550px; padding-top: 16px; }
-  .ask-conversation-header { margin-bottom: 14px; }
+  .ask-conversation-header { margin-bottom: 14px; flex-wrap: wrap; row-gap: 8px; }
   .ask-conversation-header h1 { font-size: 1.3rem; }
+  .ask-metrics { order: 3; flex-basis: 100%; justify-content: flex-start; }
   .is-conversation .ask-workspace { display: flex; }
   .is-conversation .ask-conversation { width: 100%; gap: 12px; }
   .is-conversation .ask-prompt textarea { min-height: 55px; max-height: 120px; height: 64px; }

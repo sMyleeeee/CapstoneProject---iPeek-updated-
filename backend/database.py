@@ -75,6 +75,29 @@ async def _migrate_columns(conn):
             "ALTER TABLE research ADD COLUMN IF NOT EXISTS "
             "college_id INTEGER REFERENCES colleges(id)"
         ))
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS "
+            "terms_accepted_at TIMESTAMPTZ"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS "
+            "terms_version VARCHAR(16)"
+        ))
+        # OTP purpose separation: pre-purpose rows count as registration.
+        await conn.execute(text(
+            "ALTER TABLE otp_verifications ADD COLUMN IF NOT EXISTS "
+            "purpose VARCHAR(20) NOT NULL DEFAULT 'registration'"
+        ))
+        # Replace the email-only index with (email, purpose). A UNIQUE
+        # email constraint (if the Supabase table has one) must be dropped
+        # manually — see docs/frontend_function_map.md / the migration note.
+        await conn.execute(text(
+            "DROP INDEX IF EXISTS ix_otp_verifications_email"
+        ))
+        await conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_otp_verifications_email_purpose "
+            "ON otp_verifications (email, purpose)"
+        ))
         return
 
     if conn.dialect.name != "sqlite":
@@ -86,6 +109,29 @@ async def _migrate_columns(conn):
         await conn.execute(text(
             "ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"
         ))
+    # Self-registration terms acceptance — nullable so pre-existing and
+    # admin-created accounts keep NULL.
+    if "terms_accepted_at" not in existing:
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN terms_accepted_at DATETIME"
+        ))
+    if "terms_version" not in existing:
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN terms_version VARCHAR(16)"
+        ))
+
+    rows = await conn.execute(text("PRAGMA table_info(otp_verifications)"))
+    existing = {row[1] for row in rows}
+    if "purpose" not in existing:
+        await conn.execute(text(
+            "ALTER TABLE otp_verifications ADD COLUMN purpose "
+            "VARCHAR(20) NOT NULL DEFAULT 'registration'"
+        ))
+    await conn.execute(text("DROP INDEX IF EXISTS ix_otp_verifications_email"))
+    await conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_otp_verifications_email_purpose "
+        "ON otp_verifications (email, purpose)"
+    ))
 
     rows = await conn.execute(text("PRAGMA table_info(ai_analysis)"))
     existing = {row[1] for row in rows}

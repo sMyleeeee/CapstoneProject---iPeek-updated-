@@ -20,7 +20,6 @@
     <div class="nav-right">
       <a href="profile.html" class="avatar" id="avatarEl" title="View Profile"></a>
       <span class="role-pill" id="rolePill"></span>
-      <button class="btn btn-ghost btn-sm" onclick="logout()">Sign Out</button>
     </div>
   </nav>
 
@@ -84,13 +83,14 @@
 
         <div class="form-group">
           <label class="form-label" for="currentPw">Current Password</label>
-          <input class="form-input" id="currentPw" type="password" placeholder="Enter current password">
+          <input class="form-input" id="currentPw" type="password" autocomplete="current-password" placeholder="Enter current password" aria-describedby="currentPwError pwRequirements">
+          <p id="currentPwError" class="pw-field-error" role="alert" hidden></p>
         </div>
 
         <div class="form-row">
           <div class="form-group">
             <label class="form-label" for="newPw">New Password</label>
-            <input class="form-input" id="newPw" type="password" placeholder="Min. 8 characters" oninput="checkStrength(this.value)">
+            <input class="form-input" id="newPw" type="password" autocomplete="new-password" placeholder="Min. 8 characters" oninput="checkStrength(this.value)" aria-describedby="pwRequirements">
             <div class="pw-bar">
               <div class="pw-segment" id="pwSeg1"></div>
               <div class="pw-segment" id="pwSeg2"></div>
@@ -99,12 +99,35 @@
             <div class="pw-label" id="pwLabel"></div>
           </div>
           <div class="form-group">
-            <label class="form-label" for="confirmPw">Confirm Password</label>
-            <input class="form-input" id="confirmPw" type="password" placeholder="Repeat new password">
+            <label class="form-label" for="confirmPw">Retype New Password</label>
+            <input class="form-input" id="confirmPw" type="password" autocomplete="new-password" placeholder="Repeat new password" aria-describedby="pwRequirements">
           </div>
         </div>
 
-        <!-- Desktop save/cancel -->
+        <p class="text-sm pw-hint" id="pwRequirements">Use at least 8 characters with letters and numbers. It must differ from your current password.</p>
+
+        <p id="pwStatus" class="pw-note" role="status" aria-live="polite" hidden></p>
+
+        <div class="form-actions-right">
+          <button type="button" id="requestOtpBtn" class="btn btn-primary" disabled>Request OTP</button>
+        </div>
+
+        <div id="otpArea" class="pw-otp-panel" role="group" aria-label="Email verification code" hidden>
+          <p class="pw-otp-sent" id="otpSentText"></p>
+          <div class="pw-otp-row">
+            <div class="form-group">
+              <label class="form-label" for="otpCode">OTP Code</label>
+              <input class="form-input pw-otp-input" id="otpCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" aria-describedby="otpSentText otpError">
+              <p id="otpError" class="pw-field-error" role="alert" hidden></p>
+            </div>
+            <button type="button" id="resendOtpBtn" class="btn btn-ghost" disabled>Resend code</button>
+          </div>
+          <div class="form-actions-right">
+            <button type="button" id="changePasswordBtn" class="btn btn-primary" disabled>Change password</button>
+          </div>
+        </div>
+
+        <!-- Desktop save/cancel (profile fields only) -->
         <p class="form-status profile-status" role="status"></p>
         <div class="form-actions-right profile-actions-desktop">
           <button type="button" class="btn btn-ghost" onclick="cancelChanges()">Cancel</button>
@@ -127,13 +150,5 @@
   <script src="js/pillnav.js"></script>
   <script src="js/motion.js"></script>
   <script src="js/profile.js"></script>
-
-  <script>
-    async function logout() {
-      try { await apiLogout(); } catch {}
-      sessionStorage.clear();
-      window.location.replace("index.html");
-    }
-  </script>
 </body>
 </html>

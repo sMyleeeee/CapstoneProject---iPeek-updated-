@@ -29,8 +29,18 @@ class UserCreate(_EmailNormalizedBase):
     # ignored (Pydantic's default extra="ignore").
     fullname: str
     department: Optional[str] = None
+    # Required, no default: registration must carry an explicit acceptance.
+    # Missing (422 from FastAPI) or false (422 from the validator below).
+    accepted_terms: bool
     # No username field — the institutional email becomes the username
     # server-side. No role field — derived from the email domain.
+
+    @field_validator("accepted_terms")
+    @classmethod
+    def _must_accept_terms(cls, v: bool) -> bool:
+        if not v:
+            raise ValueError("You must accept the terms to register.")
+        return v
 
 
 class UserOut(BaseModel):
@@ -79,9 +89,19 @@ class UserUpdate(BaseModel):
     department: Optional[str] = None
 
 
-class PasswordUpdate(BaseModel):
+class ChangePasswordOTPRequest(BaseModel):
+    """Logged-in step 1: prove the current password, then receive a code at
+    the account's own institutional email."""
+    current_password: str
+
+
+class ChangePasswordConfirm(BaseModel):
+    """Logged-in step 2: current password + code + new password. `otp` is
+    optional so an omitted/blank code maps to the stable `otp_required`
+    reason instead of a generic 422."""
     current_password: str
     new_password: str
+    otp: Optional[str] = None
 
 
 class Token(BaseModel):
@@ -327,10 +347,80 @@ class AskCitationOut(BaseModel):
     score: float
 
 
+class AskTableRowOut(BaseModel):
+    research_id: int
+    title: str
+    authors: str
+    year: Optional[int] = None
+    college: str
+    # Excerpt number in the answer, kept stable when rows are sorted by score.
+    citation_n: int
+    score: float
+    summary: str
+    gap: str
+    recommendation: str
+
+
+class AskTableOut(BaseModel):
+    columns: list[str] = Field(default_factory=lambda: ["summary", "gap", "recommendation"])
+    rows: list[AskTableRowOut] = Field(default_factory=list)
+
+
 class AskOut(BaseModel):
-    answer: str
+    answer: Optional[str] = None
+    # Stable outcome code: "answered", "no_relevant_research",
+    # "insufficient_evidence" or "partial".
+    status: str = "answered"
+    # Human wording for the outcome (safe to show verbatim).
+    message: str = ""
     found: bool
     citations: list[AskCitationOut]
     resolved_query: str = ""
     clarification_needed: bool = False
     topic_changed: bool = False
+    # Queries actually used for retrieval (original first, then rewrites).
+    search_queries: list[str] = Field(default_factory=list)
+    # Per-paper SUMMARY / GAP / RECOMMENDATION comparison, sorted by score.
+    # null when the strict JSON could not be built after one retry.
+    table: Optional[AskTableOut] = None
+    table_notice: Optional[str] = None
+    # True when the table was intentionally not requested because this was a
+    # same-topic follow-up. A skipped table is never a "partial" answer.
+    table_skipped: bool = False
+    disclaimer: str = ""
+
+
+class AskLibrarianOut(AskOut):
+    """Librarian responses add the opt-in evaluation handle; students never
+    receive these fields."""
+    eval_token: Optional[str] = None
+    eval_available: bool = False
+
+
+class AskEvaluateIn(BaseModel):
+    eval_token: str = Field(min_length=1, max_length=200)
+
+
+class AskEvaluationOut(BaseModel):
+    status: str
+    faithfulness: Optional[float] = None
+    answer_relevancy: Optional[float] = None
+    judge: str = "AI-judged"
+    model: str
+    evaluated_at: str
+
+
+class AskEvaluationSummaryMetric(BaseModel):
+    mean: Optional[float] = None
+    min: Optional[float] = None
+    max: Optional[float] = None
+
+
+class AskEvaluationSummaryOut(BaseModel):
+    count: int = 0
+    faithfulness: AskEvaluationSummaryMetric = Field(
+        default_factory=AskEvaluationSummaryMetric
+    )
+    answer_relevancy: AskEvaluationSummaryMetric = Field(
+        default_factory=AskEvaluationSummaryMetric
+    )

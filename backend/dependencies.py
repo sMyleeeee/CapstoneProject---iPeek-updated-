@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth import decode_access_token
 from database import get_db
 from models import RoleEnum, User
+from services.session_revocation import is_token_revoked
 
 # tokenUrl just tells the auto-generated docs (/docs) where to get a token.
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
@@ -45,6 +46,15 @@ async def get_current_user(
         user_id: str = payload.get("sub")
         if user_id is None:
             raise credentials_exception
+        # Logged-in password changes invalidate older sessions in-process.
+        if is_token_revoked(
+            int(user_id), payload.get("iat"), payload.get("sid")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session expired. Please log in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
     except ExpiredSignatureError:
         # Distinct message so the client can redirect to the login page
         # instead of showing "wrong username or password".
