@@ -33,26 +33,25 @@ window.addEventListener("beforeunload", (e) => {
 /* ── Page guard ─────────────────────────────────────────────────────── */
 
 async function initPage() {
-  let me;
+  const applyIdentity = user => {
+    try {
+      applyNav(user.role);
+    } catch (e) {
+      console.error("applyNav failed:", e);
+    }
+    const name     = user.full_name || user.username || "User";
+    const avatarEl = document.getElementById("avatarEl");
+    const rolePill = document.getElementById("rolePill");
+    if (avatarEl) avatarEl.textContent = name.substring(0, 2).toUpperCase();
+    if (rolePill) rolePill.textContent = user.role.charAt(0).toUpperCase() + user.role.slice(1);
+  };
 
   try {
-    me = await apiMe();
+    await apiSessionUser(applyIdentity);
   } catch {
-    window.location.replace("index.html");
+    apiLoginRedirect();
     return;
   }
-
-  try {
-    applyNav(me.role);
-  } catch (e) {
-    console.error("applyNav failed:", e);
-  }
-
-  const name     = me.full_name || me.username || "User";
-  const avatarEl = document.getElementById("avatarEl");
-  const rolePill = document.getElementById("rolePill");
-  if (avatarEl) avatarEl.textContent = name.substring(0, 2).toUpperCase();
-  if (rolePill) rolePill.textContent = me.role.charAt(0).toUpperCase() + me.role.slice(1);
 
   document.body.style.visibility = "visible";
 }
@@ -303,8 +302,8 @@ function onConsentChange(el) {
   const hint = document.getElementById("consentHint");
   if (hint && el.checked) {
     hint.textContent = el.value === "true"
-      ? "After approval, other students may read your paper in the watermarked reader."
-      : "Other students cannot open the full paper. You and librarians retain reader access.";
+      ? "Other students may read the full paper in the view-only reader."
+      : "Other students cannot open the full paper; you and the librarian can still read it.";
     hint.classList.add("selected");
   }
 }

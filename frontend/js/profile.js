@@ -13,16 +13,24 @@ let currentUser = null; /* full profile object from apiMe(), refreshed after sav
 /* ── Page guard ──────────────────────────────────────────────────────────── */
 
 async function initNav() {
+  let current = null;
+  const applyIdentity = me => {
+    applyNav(me.role);
+    const avatar = document.getElementById("avatarEl");
+    const rolePill = document.getElementById("rolePill");
+    if (avatar) avatar.textContent = (me.full_name || me.username || "User").substring(0, 2).toUpperCase();
+    if (rolePill) rolePill.textContent = me.role.charAt(0).toUpperCase() + me.role.slice(1);
+  };
   try {
-    currentUser = await apiMe();
-    applyNav(currentUser.role);
-    populateProfile(currentUser);
-    await loadProfileColleges();
-    saveOriginalValues();
+    current = await apiSessionUser(applyIdentity);
   } catch {
-    window.location.replace("index.html");
+    apiLoginRedirect();
     return;
   }
+  currentUser = current;
+  populateProfile(currentUser);
+  await loadProfileColleges();
+  saveOriginalValues();
   document.body.style.visibility = "visible";
 }
 initNav();
@@ -111,55 +119,27 @@ function checkStrength(pw) {
 /* ── Save changes ────────────────────────────────────────────────────────── */
 
 /**
- * Persists profile edits (name/email/contact) and, if password fields
- * are filled in, the new password too — as two separate API calls so a
- * password error doesn't block the profile info from saving.
+ * Persists profile edits (name/contact/department). Password changes use
+ * the separate email-OTP flow below and are never sent from this form.
  */
 async function saveChanges() {
   const firstName = document.getElementById("firstName").value.trim();
   const lastName  = document.getElementById("lastName").value.trim();
   const email     = document.getElementById("email").value.trim();
   const contact   = document.getElementById("contact").value.trim();
-  const currentPw = document.getElementById("currentPw").value;
-  const newPw     = document.getElementById("newPw").value;
-  const confirmPw = document.getElementById("confirmPw").value;
 
   if (!firstName || !lastName) { toast("First and last name are required.", "error"); return; }
 
-  const wantsPasswordChange = currentPw || newPw || confirmPw;
-  if (wantsPasswordChange) {
-    if (!currentPw)          { toast("Please enter your current password.", "error"); return; }
-    if (newPw.length < 8)    { toast("New password must be at least 8 characters.", "error"); return; }
-    if (newPw !== confirmPw) { toast("New passwords do not match.", "error"); return; }
-  }
-
   const fullName = `${firstName} ${lastName}`.trim();
 
-  /* Profile fields — saved first, always attempted */
   try {
     const updated = await apiUpdateProfile(fullName, email, contact, document.getElementById("department").disabled ? undefined : document.getElementById("department").value);
     currentUser = updated;
     populateProfile(updated);
     saveOriginalValues();
-    sessionStorage.setItem("uid", fullName);
   } catch (e) {
     toast(`Failed to save profile: ${e.message}`, "error");
-    return; /* don't attempt password change if the basic save failed */
-  }
-
-  /* Password — separate call, only attempted if the user filled those fields */
-  if (wantsPasswordChange) {
-    try {
-      await apiUpdatePassword(currentPw, newPw);
-      ["currentPw", "newPw", "confirmPw"].forEach(id => { document.getElementById(id).value = ""; });
-      ["pwSeg1", "pwSeg2", "pwSeg3"].forEach(id => { document.getElementById(id).className = "pw-segment"; });
-      document.getElementById("pwLabel").textContent = "";
-      toast("Profile and password updated successfully.", "success");
-      return;
-    } catch (e) {
-      toast(`Profile saved, but password change failed: ${e.message}`, "error");
-      return;
-    }
+    return;
   }
 
   toast("Profile updated successfully.", "success");
@@ -172,11 +152,395 @@ function cancelChanges() {
     const el = document.getElementById(id);
     if (el) el.value = val;
   });
-  ["currentPw", "newPw", "confirmPw"].forEach(id => { document.getElementById(id).value = ""; });
-  ["pwSeg1", "pwSeg2", "pwSeg3"].forEach(id => { document.getElementById(id).className = "pw-segment"; });
-  document.getElementById("pwLabel").textContent = "";
+  resetPasswordSection();
   toast("Changes cancelled.", "info");
 }
+
+/* ── Logged-in password change (current password + email OTP) ───────────── */
+/* SECURITY: passwords and the OTP live only in the input elements. Nothing
+   here writes them to storage, logs them, or sends them to another origin. */
+
+const PW_OTP_RESEND_SECONDS = 60;
+let pwRequest = null;
+let pwBusy = false;
+let pwCooldownTimer = null;
+let pwCooldownUntil = 0;
+
+const pwEl = id => document.getElementById(id);
+
+function maskEmail(email) {
+  const value = String(email || "").trim();
+  const at = value.lastIndexOf("@");
+  if (at <= 0) return "your school email";
+  return `${value.charAt(0)}***${value.slice(at)}`;
+}
+
+function passwordFormState() {
+  const current = pwEl("currentPw").value;
+  const next    = pwEl("newPw").value;
+  const confirm = pwEl("confirmPw").value;
+  let message = "";
+
+  if (!current || !next || !confirm) {
+    message = "Fill in all three password fields.";
+  } else if (next.length < 8) {
+    message = "New password must be at least 8 characters.";
+  } else if (!/[A-Za-z]/.test(next) || !/\d/.test(next)) {
+    message = "New password must mix letters and numbers.";
+  } else if (confirm !== next) {
+    message = "New passwords do not match.";
+  } else if (next === current) {
+    message = "New password must differ from your current password.";
+  }
+
+  return { valid: message === "", current, next, confirm, message };
+}
+
+function updatePasswordFormUi() {
+  const state = passwordFormState();
+  const requestBtn = pwEl("requestOtpBtn");
+  const changeBtn = pwEl("changePasswordBtn");
+  const otpArea = pwEl("otpArea");
+  const hint = pwEl("pwRequirements");
+  const codeReady = /^\d{6}$/.test(pwEl("otpCode").value);
+
+  if (requestBtn) {
+    requestBtn.disabled = pwBusy || !state.valid;
+    requestBtn.hidden = !otpArea.hidden;
+  }
+  if (changeBtn) {
+    changeBtn.disabled = pwBusy || otpArea.hidden || !codeReady || !state.valid;
+  }
+  if (hint) {
+    const touched = Boolean(state.current || state.next || state.confirm);
+    hint.textContent = (!touched || state.valid)
+      ? "Use at least 8 characters with letters and numbers. It must differ from your current password."
+      : state.message;
+    hint.classList.toggle("is-error", touched && !state.valid);
+  }
+  updateResendButton();
+}
+
+function updateResendButton() {
+  const btn = pwEl("resendOtpBtn");
+  const otpArea = pwEl("otpArea");
+  if (!btn || !otpArea) return;
+  const remaining = Math.max(0, Math.ceil((pwCooldownUntil - Date.now()) / 1000));
+  if (!otpArea.hidden && remaining > 0) {
+    btn.disabled = true;
+    btn.textContent = `Resend code (${remaining}s)`;
+    return;
+  }
+  btn.disabled = pwBusy || otpArea.hidden;
+  btn.textContent = "Resend code";
+}
+
+function stopCooldown() {
+  if (pwCooldownTimer) {
+    window.clearInterval(pwCooldownTimer);
+    pwCooldownTimer = null;
+  }
+  pwCooldownUntil = 0;
+  updateResendButton();
+}
+
+function startCooldown(seconds) {
+  stopCooldown();
+  const total = Number.isFinite(Number(seconds)) && Number(seconds) > 0
+    ? Math.ceil(Number(seconds))
+    : PW_OTP_RESEND_SECONDS;
+  pwCooldownUntil = Date.now() + total * 1000;
+  updateResendButton();
+  pwCooldownTimer = window.setInterval(() => {
+    if (Date.now() >= pwCooldownUntil) {
+      stopCooldown();
+      return;
+    }
+    updateResendButton();
+  }, 1000);
+}
+
+function setPwStatus(message, type = "info") {
+  const el = pwEl("pwStatus");
+  if (!el) return;
+  el.textContent = message || "";
+  el.hidden = !message;
+  el.classList.toggle("is-error", type === "error");
+  el.classList.toggle("is-success", type === "success");
+}
+
+function clearPwStatus() { setPwStatus(""); }
+
+function setCurrentPwError(message) {
+  const el = pwEl("currentPwError");
+  if (!el) return;
+  el.textContent = message || "";
+  el.hidden = !message;
+}
+
+function clearCurrentPwError() { setCurrentPwError(""); }
+
+function setOtpError(message) {
+  const el = pwEl("otpError");
+  if (!el) return;
+  el.textContent = message || "";
+  el.hidden = !message;
+}
+
+function clearOtpError() { setOtpError(""); }
+
+function showOtpArea() {
+  const area = pwEl("otpArea");
+  if (!area) return;
+  area.hidden = false;
+  pwEl("otpSentText").textContent =
+    `We sent a 6-digit code to ${maskEmail(currentUser && currentUser.email)}`;
+  updatePasswordFormUi();
+}
+
+function hideOtpArea() {
+  const area = pwEl("otpArea");
+  if (!area) return;
+  area.hidden = true;
+  pwEl("otpCode").value = "";
+  clearOtpError();
+  stopCooldown();
+  updatePasswordFormUi();
+}
+
+function resetPasswordSection() {
+  cancelPwRequest();
+  stopCooldown();
+  ["currentPw", "newPw", "confirmPw", "otpCode"].forEach(id => {
+    const el = pwEl(id);
+    if (el) el.value = "";
+  });
+  checkStrength("");
+  clearCurrentPwError();
+  clearOtpError();
+  clearPwStatus();
+  const area = pwEl("otpArea");
+  if (area) area.hidden = true;
+  const requestBtn = pwEl("requestOtpBtn");
+  if (requestBtn) {
+    requestBtn.hidden = false;
+    requestBtn.textContent = "Request OTP";
+  }
+  const changeBtn = pwEl("changePasswordBtn");
+  if (changeBtn) changeBtn.textContent = "Change password";
+  pwBusy = false;
+  updatePasswordFormUi();
+}
+
+function cancelPwRequest() {
+  if (pwRequest) {
+    try { pwRequest.abort(); } catch { /* already finished */ }
+    pwRequest = null;
+  }
+  pwBusy = false;
+}
+
+function beginPwRequest() {
+  cancelPwRequest();
+  stopCooldown();
+  pwBusy = true;
+  pwRequest = new AbortController();
+  updatePasswordFormUi();
+  return pwRequest;
+}
+
+function endPwRequest(controller) {
+  if (pwRequest !== controller) return;
+  pwRequest = null;
+  pwBusy = false;
+  updatePasswordFormUi();
+}
+
+function retrySeconds(error) {
+  const raw = error && (error.retryAfterSeconds ?? error.retryAfter);
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.ceil(seconds)
+    : PW_OTP_RESEND_SECONDS;
+}
+
+function rateLimitMessage(seconds) {
+  return `Too many requests. Please wait ${seconds} second${seconds === 1 ? "" : "s"} and try again.`;
+}
+
+function handleOtpRequestError(error) {
+  if (error.reason === "password_incorrect") {
+    setCurrentPwError(error.message || "Current password is incorrect.");
+    pwEl("currentPw").focus();
+    return;
+  }
+  if (error.status === 429) {
+    const wait = retrySeconds(error);
+    if (error.reason === "otp_cooldown" && !pwEl("otpArea").hidden) {
+      startCooldown(wait);
+      setPwStatus(
+        `Please wait ${wait} second${wait === 1 ? "" : "s"} before requesting another code.`,
+        "error"
+      );
+    } else {
+      setPwStatus(rateLimitMessage(wait), "error");
+    }
+    return;
+  }
+  setPwStatus(error.message || "Could not send the verification code.", "error");
+}
+
+async function requestChangePasswordOtp() {
+  const state = passwordFormState();
+  if (!state.valid) {
+    setPwStatus(state.message, "error");
+    return;
+  }
+
+  clearCurrentPwError();
+  clearPwStatus();
+  const controller = beginPwRequest();
+  const requestBtn = pwEl("requestOtpBtn");
+  requestBtn.textContent = "Sending…";
+
+  try {
+    await apiRequestChangePasswordOtp(state.current, controller.signal);
+    if (controller.signal.aborted) return;
+    pwEl("otpCode").value = "";
+    clearOtpError();
+    showOtpArea();
+    startCooldown(PW_OTP_RESEND_SECONDS);
+    updatePasswordFormUi();
+    pwEl("otpCode").focus();
+  } catch (error) {
+    if (error.name === "AbortError" || controller.signal.aborted) return;
+    handleOtpRequestError(error);
+  } finally {
+    if (pwRequest === controller) {
+      requestBtn.textContent = "Request OTP";
+      endPwRequest(controller);
+    }
+  }
+}
+
+function handleChangePasswordError(error) {
+  if (error.reason === "password_incorrect") {
+    setCurrentPwError(error.message || "Current password is incorrect.");
+    pwEl("currentPw").focus();
+    return;
+  }
+  if (error.reason === "otp_required" || error.reason === "otp_invalid") {
+    setOtpError(error.message || (error.reason === "otp_required"
+      ? "Enter the 6-digit code we emailed you."
+      : "That code is incorrect."));
+    pwEl("otpCode").focus();
+    return;
+  }
+  if (error.reason === "otp_expired" || error.reason === "otp_too_many_attempts") {
+    hideOtpArea();
+    setPwStatus(
+      error.reason === "otp_expired"
+        ? "That code has expired. Request a new one."
+        : "Too many incorrect attempts. Request a new code.",
+      "error"
+    );
+    pwEl("requestOtpBtn").focus();
+    return;
+  }
+  if (error.reason === "passwords_must_differ") {
+    setPwStatus(
+      error.message || "New password must differ from your current password.",
+      "error"
+    );
+    pwEl("newPw").focus();
+    return;
+  }
+  if (error.status === 429 || error.reason === "too_many_attempts") {
+    setPwStatus(rateLimitMessage(retrySeconds(error)), "error");
+    return;
+  }
+  setPwStatus(error.message || "Could not change your password.", "error");
+}
+
+async function submitPasswordChange() {
+  const state = passwordFormState();
+  const otp = pwEl("otpCode").value.trim();
+  if (!state.valid) {
+    setPwStatus(state.message, "error");
+    return;
+  }
+  if (!/^\d{6}$/.test(otp)) {
+    setOtpError("Enter the 6-digit code we emailed you.");
+    pwEl("otpCode").focus();
+    return;
+  }
+
+  clearCurrentPwError();
+  clearOtpError();
+  clearPwStatus();
+  const controller = beginPwRequest();
+  const changeBtn = pwEl("changePasswordBtn");
+  changeBtn.textContent = "Changing…";
+
+  try {
+    await apiChangePassword(state.current, state.next, otp, controller.signal);
+    if (controller.signal.aborted) return;
+    resetPasswordSection();
+    setPwStatus("Your password has been changed. You are still signed in.", "success");
+    toast("Password changed successfully.", "success");
+    pwEl("currentPw").focus();
+  } catch (error) {
+    if (error.name === "AbortError" || controller.signal.aborted) return;
+    handleChangePasswordError(error);
+  } finally {
+    if (pwRequest === controller) {
+      changeBtn.textContent = "Change password";
+      endPwRequest(controller);
+    }
+  }
+}
+
+function teardownPasswordChange() {
+  cancelPwRequest();
+  stopCooldown();
+}
+
+function initPasswordChange() {
+  ["currentPw", "newPw", "confirmPw"].forEach(id => {
+    const el = pwEl(id);
+    if (!el) return;
+    el.addEventListener("input", () => {
+      if (id === "currentPw") clearCurrentPwError();
+      updatePasswordFormUi();
+    });
+  });
+
+  const otp = pwEl("otpCode");
+  if (otp) {
+    otp.addEventListener("input", () => {
+      const digits = otp.value.replace(/\D/g, "").slice(0, 6);
+      if (otp.value !== digits) otp.value = digits;
+      clearOtpError();
+      updatePasswordFormUi();
+    });
+  }
+
+  pwEl("requestOtpBtn")?.addEventListener("click", requestChangePasswordOtp);
+  pwEl("resendOtpBtn")?.addEventListener("click", requestChangePasswordOtp);
+  pwEl("changePasswordBtn")?.addEventListener("click", submitPasswordChange);
+
+  window.addEventListener("pagehide", teardownPasswordChange);
+  window.addEventListener("beforeunload", teardownPasswordChange);
+  window.addEventListener("ipeek:session-ended", () => {
+    teardownPasswordChange();
+    resetPasswordSection();
+  });
+
+  updatePasswordFormUi();
+  updateResendButton();
+}
+
+initPasswordChange();
 async function loadProfileColleges() {
   const select = document.getElementById("department");
   const status = document.getElementById("departmentStatus");

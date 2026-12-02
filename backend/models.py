@@ -1,8 +1,9 @@
 import enum
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column, Integer, String, Text, DateTime, ForeignKey, Enum, Float, Boolean,
+    Index,
 )
 from sqlalchemy.orm import relationship
 
@@ -26,12 +27,19 @@ class OTPVerification(Base):
     __tablename__ = "otp_verifications"
 
     id = Column(Integer, primary_key=True, index=True)
-    email = Column(String(120), nullable=False, index=True)
+    email = Column(String(120), nullable=False)
+    # One OTP per (email, purpose). Values: registration, password_reset,
+    # password_change. Default keeps pre-purpose rows as registration.
+    purpose = Column(String(20), nullable=False, default="registration")
     code_hash = Column(String(64), nullable=False)
     expires_at = Column(DateTime, nullable=False)
     verified = Column(Boolean, default=False, nullable=False)
     attempts = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_otp_verifications_email_purpose", "email", "purpose"),
+    )
 
 class User(Base):
     __tablename__ = "users"
@@ -44,6 +52,11 @@ class User(Base):
     role = Column(Enum(RoleEnum), nullable=False, default=RoleEnum.student)
     department = Column(String(100), nullable=True)
     contact = Column(String(50), nullable=True)
+    # Terms acceptance is recorded for self-registered accounts only:
+    # admin-created and pre-existing users keep NULL. Never returned by any
+    # response model.
+    terms_accepted_at = Column(DateTime(timezone=True), nullable=True)
+    terms_version = Column(String(16), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     # Soft-delete flag — NEVER delete user rows (institutional record-keeping).
     # False = deactivated: cannot log in, hidden from the default user list,
@@ -152,6 +165,27 @@ class DeletionLog(Base):
     title = Column(String(255), nullable=False)
     deleted_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     deleted_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AskEvaluation(Base):
+    """Librarian-only AI-judged scores for one Ask answer.
+
+    Scores only: the evaluated question, answer prose, excerpts and judge
+    reasons are never stored (they live only in the in-memory eval store).
+    """
+    __tablename__ = "ask_evaluations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    faithfulness = Column(Float, nullable=True)
+    answer_relevancy = Column(Float, nullable=True)
+    judge = Column(String(50), nullable=False, default="AI-judged")
+    model = Column(String(100), nullable=False)
+    evaluated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+        index=True,
+    )
 
 
 class AIAnalysis(Base):

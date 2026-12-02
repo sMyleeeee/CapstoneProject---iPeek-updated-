@@ -31,6 +31,33 @@ from models import OTPVerification, RoleEnum
 
 logger = logging.getLogger(__name__)
 
+# OTP purposes: a code issued for one purpose can never verify another.
+PURPOSE_REGISTRATION = "registration"
+PURPOSE_PASSWORD_RESET = "password_reset"
+PURPOSE_PASSWORD_CHANGE = "password_change"
+VALID_PURPOSES = {
+    PURPOSE_REGISTRATION, PURPOSE_PASSWORD_RESET, PURPOSE_PASSWORD_CHANGE,
+}
+
+
+class OTPError(ValueError):
+    """ValueError carrying a stable reason code for API callers.
+
+    `str(exc)` stays the human-safe message the existing registration and
+    reset routes already return; `reason` is used by the change-password
+    routes. Never contains a code, password or email body.
+    """
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _clean_purpose(purpose: str) -> str:
+    if purpose not in VALID_PURPOSES:
+        raise ValueError("Invalid OTP purpose")
+    return purpose
+
 
 def determine_role_from_email(email: str) -> RoleEnum:
     """
@@ -113,6 +140,24 @@ def _send_password_email_sync(to_email: str, password: str) -> None:
         server.send_message(msg)
 
 
+def _send_password_changed_notice_sync(to_email: str) -> None:
+    """Short notice after a logged-in password change. Contains NO password
+    or OTP. Blocking SMTP send — always call via asyncio.to_thread()."""
+    msg = MIMEText(
+        "Your iPeek password was changed.\n\n"
+        "If you made this change, no action is needed. If you did not, "
+        "contact the library immediately."
+    )
+    msg["Subject"] = "iPeek — Your password was changed"
+    msg["From"] = SMTP_USERNAME
+    msg["To"] = to_email
+
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
+        server.starttls()
+        server.login(SMTP_USERNAME, SMTP_PASSWORD)
+        server.send_message(msg)
+
+
 def _send_password_reset_email_sync(to_email: str, password: str) -> None:
     """Self-service reset: delivers the NEW generated password. Blocking —
     always call via asyncio.to_thread(). SECURITY: the plaintext password
@@ -138,23 +183,34 @@ def _send_password_reset_email_sync(to_email: str, password: str) -> None:
 
 class OTPService:
 
-    async def request_otp(self, email: str, db: AsyncSession) -> None:
+    async def request_otp(
+        self,
+        email: str,
+        db: AsyncSession,
+        purpose: str = PURPOSE_REGISTRATION,
+        validate_role: bool = True,
+    ) -> None:
         # Normalized here too (not just at the schema layer) so this
         # method is safe to call from anywhere, not only via the route.
         email = email.strip().lower()
+        purpose = _clean_purpose(purpose)
 
         # Validated FIRST — never send an OTP to a non-institutional
         # address, and fail fast with a clear message instead of
         # silently "succeeding" for an address that could never register.
-        determine_role_from_email(email)
+        # The password-change flow skips this: the address comes from an
+        # existing account row, and role derivation is irrelevant there.
+        if validate_role:
+            determine_role_from_email(email)
 
-        # Per-email resend cooldown (registration AND password reset share
-        # this path): a code issued less than OTP_RESEND_COOLDOWN_SECONDS
-        # ago must not be replaced yet. Prevents mail-bombing one address.
+        # Per-(email, purpose) resend cooldown: a code issued less than
+        # OTP_RESEND_COOLDOWN_SECONDS ago must not be replaced yet. Prevents
+        # mail-bombing one address and keeps purposes independent.
         result = await db.execute(
             select(OTPVerification)
             .where(
                 OTPVerification.email == email,
+                OTPVerification.purpose == purpose,
                 OTPVerification.verified == False,  # noqa: E712
             )
             .order_by(OTPVerification.created_at.desc())
@@ -165,19 +221,22 @@ class OTPService:
             elapsed = (datetime.utcnow() - newest.created_at).total_seconds()
             if 0 <= elapsed < OTP_RESEND_COOLDOWN_SECONDS:
                 wait = int(OTP_RESEND_COOLDOWN_SECONDS - elapsed) + 1
-                raise ValueError(
-                    f"Please wait {wait} seconds before requesting another code."
+                raise OTPError(
+                    "otp_cooldown",
+                    f"Please wait {wait} seconds before requesting another code.",
                 )
 
         code = _generate_code()
 
-        # Invalidate any previous unverified OTPs for this email so only
-        # the newest code is valid.
+        # Invalidate any previous unverified OTPs for this email+purpose so
+        # only the newest code for that purpose is valid. Other purposes are
+        # left untouched.
         for old in pending:
             await db.delete(old)
 
         record = OTPVerification(
             email=email,
+            purpose=purpose,
             code_hash=_hash_code(code),
             expires_at=datetime.utcnow() + timedelta(minutes=OTP_EXPIRE_MINUTES),
         )
@@ -188,31 +247,54 @@ class OTPService:
             await asyncio.to_thread(_send_email_sync, email, code)
         except Exception as e:
             logger.error(f"Failed to send OTP email to {email}: {e}")
-            raise ValueError("Could not send verification email. Please try again.")
+            raise OTPError(
+                "email_failed",
+                "Could not send verification email. Please try again.",
+            )
 
-    async def verify_otp(self, email: str, code: str, db: AsyncSession) -> bool:
+    async def verify_otp(
+        self,
+        email: str,
+        code: str,
+        db: AsyncSession,
+        purpose: str = PURPOSE_REGISTRATION,
+    ) -> bool:
         email = email.strip().lower()
+        purpose = _clean_purpose(purpose)
 
         result = await db.execute(
             select(OTPVerification)
-            .where(OTPVerification.email == email, OTPVerification.verified == False)  # noqa: E712
+            .where(
+                OTPVerification.email == email,
+                OTPVerification.purpose == purpose,
+                OTPVerification.verified == False,  # noqa: E712
+            )
             .order_by(OTPVerification.created_at.desc())
         )
         record = result.scalars().first()
 
         if not record:
-            raise ValueError("No pending verification for this email. Please request a new code.")
+            raise OTPError(
+                "otp_required",
+                "No pending verification for this email. Please request a new code.",
+            )
 
         if datetime.utcnow() > record.expires_at:
-            raise ValueError("This code has expired. Please request a new one.")
+            raise OTPError(
+                "otp_expired",
+                "This code has expired. Please request a new one.",
+            )
 
         if record.attempts >= OTP_MAX_ATTEMPTS:
-            raise ValueError("Too many incorrect attempts. Please request a new code.")
+            raise OTPError(
+                "otp_too_many_attempts",
+                "Too many incorrect attempts. Please request a new code.",
+            )
 
         if not secrets.compare_digest(_hash_code(code), record.code_hash):
             record.attempts += 1
             await db.commit()
-            raise ValueError("Incorrect code.")
+            raise OTPError("otp_invalid", "Incorrect code.")
 
         record.verified = True
         await db.commit()
@@ -243,25 +325,53 @@ class OTPService:
             logger.error(f"Failed to send password-reset email to {to_email}: {e}")
             raise ValueError("Could not send the new password by email.")
 
-    async def consume(self, email: str, db: AsyncSession) -> None:
-        """Deletes every OTP row for this email after a successful password
-        reset (and when a reset cannot proceed) so a code is single-use."""
+    async def send_password_changed_notice(self, to_email: str) -> None:
+        """Best-effort notice after a logged-in password change. Never
+        contains the password or the OTP."""
+        try:
+            await asyncio.to_thread(_send_password_changed_notice_sync, to_email)
+        except Exception:
+            # Reason code only — no address, subject or body.
+            logger.warning("Password-change notice email failed (reason=email_failed)")
+
+    async def consume(
+        self,
+        email: str,
+        db: AsyncSession,
+        purpose: str = PURPOSE_REGISTRATION,
+    ) -> None:
+        """Deletes every OTP row for this email+purpose after a successful
+        flow (and when a flow cannot proceed) so a code is single-use."""
         email = email.strip().lower()
+        purpose = _clean_purpose(purpose)
         result = await db.execute(
-            select(OTPVerification).where(OTPVerification.email == email)
+            select(OTPVerification).where(
+                OTPVerification.email == email,
+                OTPVerification.purpose == purpose,
+            )
         )
         for record in result.scalars().all():
             await db.delete(record)
         await db.commit()
 
-    async def unconsume(self, email: str, db: AsyncSession) -> None:
+    async def unconsume(
+        self,
+        email: str,
+        db: AsyncSession,
+        purpose: str = PURPOSE_REGISTRATION,
+    ) -> None:
         """Rolls a verified OTP back to unverified so the same code can be
         re-submitted (used when account creation fails after verification,
         e.g. the password email could not be sent)."""
         email = email.strip().lower()
+        purpose = _clean_purpose(purpose)
         result = await db.execute(
             select(OTPVerification)
-            .where(OTPVerification.email == email, OTPVerification.verified == True)  # noqa: E712
+            .where(
+                OTPVerification.email == email,
+                OTPVerification.purpose == purpose,
+                OTPVerification.verified == True,  # noqa: E712
+            )
             .order_by(OTPVerification.created_at.desc())
         )
         record = result.scalars().first()
@@ -269,14 +379,24 @@ class OTPService:
             record.verified = False
             await db.commit()
 
-    async def is_email_verified(self, email: str, db: AsyncSession) -> bool:
+    async def is_email_verified(
+        self,
+        email: str,
+        db: AsyncSession,
+        purpose: str = PURPOSE_REGISTRATION,
+    ) -> bool:
         """Called by /auth/register to confirm this email completed OTP
         verification before an account is created."""
         email = email.strip().lower()
+        purpose = _clean_purpose(purpose)
 
         result = await db.execute(
             select(OTPVerification)
-            .where(OTPVerification.email == email, OTPVerification.verified == True)  # noqa: E712
+            .where(
+                OTPVerification.email == email,
+                OTPVerification.purpose == purpose,
+                OTPVerification.verified == True,  # noqa: E712
+            )
             .order_by(OTPVerification.created_at.desc())
         )
         record = result.scalars().first()

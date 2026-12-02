@@ -52,12 +52,15 @@ DISCREPANCY_THRESHOLD    = 0.85
 PREVIEW_MAX_AGE_SECONDS  = 3600
 
 LOGIN_RATE_LIMIT = "10/minute"
+# Sliding-session renewal (POST /auth/refresh). Generous: a tab refreshes
+# about every 30 minutes, so the limit only stops abuse, not normal use.
+REFRESH_RATE_LIMIT = os.environ.get("REFRESH_RATE_LIMIT", "30/minute")
 
 # ─────────────────────────────────────────────────────────────────────────
 # Single-turn cited repository Q&A (POST /search/ask).
-# SEARCH_MIN_SCORE is provisional: the relevance floor applied to Cosine
-# similarity before re-ranking. SEARCH_TOP_K chunks are retrieved, the best
-# SEARCH_RERANK_TOP_N are re-ranked, then grouped into per-paper citations.
+# SEARCH_MIN_SCORE is the cosine retrieval floor (provisional). SEARCH_TOP_K
+# chunks per query are retrieved; those chunks are then reranked and gated by
+# the reranker, not by their cosine score.
 # ─────────────────────────────────────────────────────────────────────────
 SEARCH_MIN_SCORE = float(os.environ.get("SEARCH_MIN_SCORE", "0.35"))
 SEARCH_TOP_K = int(os.environ.get("SEARCH_TOP_K", "12"))
@@ -65,6 +68,113 @@ SEARCH_RERANK_TOP_N = int(os.environ.get("SEARCH_RERANK_TOP_N", "6"))
 SEARCH_CACHE_TTL_SECONDS = int(os.environ.get("SEARCH_CACHE_TTL_SECONDS", "600"))
 SEARCH_RATE_LIMIT_PER_MINUTE = int(os.environ.get("SEARCH_RATE_LIMIT_PER_MINUTE", "10"))
 SEARCH_RATE_LIMIT_PER_DAY = int(os.environ.get("SEARCH_RATE_LIMIT_PER_DAY", "60"))
+
+# Query understanding, paper-level relevance and reasoning for /search/ask.
+# Paper relevance is the maximum raw reranker logit over its chunks; only
+# papers at or above ASK_MIN_RERANK_SCORE are used. ASK_MIN_RERANK_SCORE is
+# provisional. Cosine is only the retrieval floor and a tie-breaker.
+# Rewriting is on by default: the rewrite call returns a short topic phrase
+# (search_queries[0]) plus up to two expansions; failure falls back silently
+# to the original question.
+ASK_QUERY_REWRITE = (
+    os.environ.get("ASK_QUERY_REWRITE", "true").strip().lower()
+    not in {"0", "false", "no", "off"}
+)
+ASK_MIN_RERANK_SCORE = float(
+    os.environ.get("ASK_MIN_RERANK_SCORE", "-1.0")
+)
+ASK_MAX_PAPERS = int(os.environ.get("ASK_MAX_PAPERS", "5"))
+# "low" is the cost-conscious default requested for gpt-oss-120b; override
+# with ASK_REASONING_EFFORT when deeper reasoning is worth the tokens.
+ASK_REASONING_EFFORT = os.environ.get("ASK_REASONING_EFFORT", "low")
+# Reasoning tokens and the table rows count toward this cap; the single answer
+# call now returns the prose answer plus up to ASK_MAX_PAPERS table rows. Raised
+# from 3072 because a reasoning + 5-row table response could hit finish_reason
+# "length" and lose the trailing TABLE_JSON block.
+ASK_MAX_COMPLETION_TOKENS = int(os.environ.get("ASK_MAX_COMPLETION_TOKENS", "4096"))
+# Drop chunks that are mostly bibliography/reference text from the excerpts
+# sent to the answer call and the librarian judge. Default on; disable if a
+# corpus legitimately puts findings in reference-looking numbered lines.
+ASK_SKIP_REFERENCE_CHUNKS = (
+    os.environ.get("ASK_SKIP_REFERENCE_CHUNKS", "true").strip().lower()
+    not in {"0", "false", "no", "off"}
+)
+
+# Librarian-only AI evaluation of Ask answers (DeepEval + Groq judge).
+# Evaluation is opt-in per response via a short-lived in-memory eval_token.
+ASK_EVAL_ENABLED = (
+    os.environ.get("ASK_EVAL_ENABLED", "true").strip().lower()
+    not in {"0", "false", "no", "off"}
+)
+# Shared in-process sliding 60-second token budget (Groq is about 8K TPM).
+ASK_EVAL_TPM_BUDGET = int(os.environ.get("ASK_EVAL_TPM_BUDGET", "6500"))
+# Largest single call estimate (prompt estimate + completion) the judge or one
+# IMRaD retry may need. Used to clamp the Ask reserve so an empty 60 s window
+# can always admit one call: effective_reserve <= budget - max_call.
+ASK_EVAL_MAX_CALL_TOKENS = int(
+    os.environ.get("ASK_EVAL_MAX_CALL_TOKENS", "4800")
+)
+# Tokens kept aside for a full Ask. The judge may only reserve tokens that
+# leave this much room, and Ask pacing waits for this much room before calling
+# Groq. Evaluation may wait; Ask must never wait behind it. The limiter clamps
+# this value to ASK_EVAL_TPM_BUDGET - ASK_EVAL_MAX_CALL_TOKENS so evaluation can
+# always start in an otherwise empty window.
+ASK_EVAL_RESERVE_TOKENS = int(os.environ.get("ASK_EVAL_RESERVE_TOKENS", "2500"))
+# Ask waits up to this long for a full-Ask slot before returning ai_rate_limited.
+ASK_PACING_MAX_WAIT_SECONDS = int(
+    os.environ.get("ASK_PACING_MAX_WAIT_SECONDS", "20")
+)
+# One retry after a provider-backed rewrite failure, capped to this many seconds.
+ASK_DEGRADED_RETRY_MAX_SECONDS = int(
+    os.environ.get("ASK_DEGRADED_RETRY_MAX_SECONDS", "20")
+)
+ASK_EVAL_TTL_SECONDS = int(os.environ.get("ASK_EVAL_TTL_SECONDS", "900"))
+ASK_EVAL_MAX_ENTRIES = int(os.environ.get("ASK_EVAL_MAX_ENTRIES", "200"))
+ASK_EVAL_TIMEOUT_SECONDS = int(os.environ.get("ASK_EVAL_TIMEOUT_SECONDS", "180"))
+# Double-click guard only; there is deliberately no daily evaluation cap.
+ASK_EVAL_RATE_LIMIT_SECONDS = int(os.environ.get("ASK_EVAL_RATE_LIMIT_SECONDS", "3"))
+ASK_EVAL_DEBUG_REASONS = (
+    os.environ.get("ASK_EVAL_DEBUG_REASONS", "false").strip().lower()
+    not in {"0", "false", "no", "off"}
+)
+# Faithfulness scoring: count the judge's "idk" claim verdicts as unfaithful.
+# Default on so an invented/unsupported claim the judge is unsure about cannot
+# score as faithful. It changes scoring only, not prompts or call counts.
+ASK_EVAL_PENALIZE_AMBIGUOUS = (
+    os.environ.get("ASK_EVAL_PENALIZE_AMBIGUOUS", "true").strip().lower()
+    not in {"0", "false", "no", "off"}
+)
+# Judge reasons are written ONLY here (when debug is on); never logged,
+# returned or stored in the database.
+ASK_EVAL_DEBUG_REASONS_FILE = os.environ.get("ASK_EVAL_DEBUG_REASONS_FILE")
+
+# ─────────────────────────────────────────────────────────────────────────
+# IMRaD summary for approved papers (GET /ai/{id}/imrad).
+# Generated on first open, cached as JSON in ai_analysis.imrad, paper-scoped.
+# The generation call uses the shared token window with judge priority (Ask
+# keeps priority) and must fit ASK_EVAL_MAX_CALL_TOKENS.
+# ─────────────────────────────────────────────────────────────────────────
+# Chunks retrieved per section (introduction/methods/results/discussion).
+IMRAD_CHUNKS_PER_SECTION = int(os.environ.get("IMRAD_CHUNKS_PER_SECTION", "3"))
+# Completion cap for the first structured answer call. gpt-oss-120b is a
+# reasoning model, so reasoning tokens also count against this cap.
+IMRAD_MAX_COMPLETION_TOKENS = int(
+    os.environ.get("IMRAD_MAX_COMPLETION_TOKENS", "1500")
+)
+# Retry cap used only when the first answer was cut off (finish_reason=length).
+# Must stay above IMRAD_MAX_COMPLETION_TOKENS so the retry is never identical.
+IMRAD_RETRY_COMPLETION_TOKENS = int(
+    os.environ.get("IMRAD_RETRY_COMPLETION_TOKENS", "2100")
+)
+# Longest wait for a full IMRaD call to fit the shared 60 s token window.
+IMRAD_PACING_MAX_WAIT_SECONDS = int(
+    os.environ.get("IMRAD_PACING_MAX_WAIT_SECONDS", "45")
+)
+# An all-placeholder answer (retrieval found text, model supported nothing) is
+# remembered in-process for this long so repeat opens do not call Groq again.
+IMRAD_NEGATIVE_TTL_SECONDS = int(
+    os.environ.get("IMRAD_NEGATIVE_TTL_SECONDS", "600")
+)
 
 # ─────────────────────────────────────────────────────────────────────────
 # View-only PDF reader (server-rendered, watermarked page images).
@@ -80,8 +190,10 @@ ENFORCE_PDF_CONSENT = (
 )
 
 # ─────────────────────────────────────────────────────────────────────────
-# Access-token lifetime (minutes). No refresh tokens: when a token expires
-# the client must log in again (401 "Session expired. Please log in again.").
+# Access-token lifetime (minutes). A token is still valid until it expires;
+# POST /auth/refresh slides the window by issuing a new one for an active
+# user. Without a refresh the client must log in again (401 "Session expired.
+# Please log in again.").
 # ─────────────────────────────────────────────────────────────────────────
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES", "120"))
 
