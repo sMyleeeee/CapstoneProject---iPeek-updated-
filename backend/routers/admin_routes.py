@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from typing import List
+from datetime import datetime, timezone
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, func, or_, select, update
@@ -10,12 +11,13 @@ from auth import generate_password, hash_password
 from database import get_db
 from dependencies import require_role
 from models import (
-    AIAnalysis, DeletionLog, Feedback, Notification, Research, ResearchVersion,
-    RoleEnum, StatusEnum, User,
+    AIAnalysis, AskEvaluation, DeletionLog, Feedback, Notification, Research,
+    ResearchVersion, RoleEnum, StatusEnum, User,
 )
 from schemas import (
-    AdminUserCreate, AdminUserOut, DashboardStats, RepositoryStatusOut,
-    ResearchOut, UserOut, ValidateResearch,
+    AdminUserCreate, AdminUserOut, AskEvaluationSummaryMetric,
+    AskEvaluationSummaryOut, DashboardStats, RepositoryStatusOut, ResearchOut,
+    UserOut, ValidateResearch,
 )
 from services.otp_service import determine_role_from_email
 from services.storage import sibling_object_key, storage_service
@@ -439,3 +441,45 @@ async def admin_create_user(
     await db.commit()
     await db.refresh(user)
     return AdminUserOut(user=UserOut.model_validate(user), generated_password=generated_password)
+
+
+def _metric_summary(values: list[float]) -> AskEvaluationSummaryMetric:
+    clean = [float(value) for value in values if value is not None]
+    if not clean:
+        return AskEvaluationSummaryMetric()
+    return AskEvaluationSummaryMetric(
+        mean=round(sum(clean) / len(clean), 6),
+        min=min(clean),
+        max=max(clean),
+    )
+
+
+@router.get("/ask-evaluation/summary", response_model=AskEvaluationSummaryOut)
+async def ask_evaluation_summary(
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    current_user: User = Depends(require_role("librarian")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Scores-only summary of librarian Ask evaluations.
+
+    `start`/`end` filter evaluated_at inclusively. Means ignore null scores
+    from partial evaluations; count is the number of evaluation rows.
+    """
+    def _naive_utc(value: datetime) -> datetime:
+        if value.tzinfo is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
+
+    stmt = select(AskEvaluation)
+    if start is not None:
+        stmt = stmt.where(AskEvaluation.evaluated_at >= _naive_utc(start))
+    if end is not None:
+        stmt = stmt.where(AskEvaluation.evaluated_at <= _naive_utc(end))
+
+    rows = (await db.execute(stmt)).scalars().all()
+    return AskEvaluationSummaryOut(
+        count=len(rows),
+        faithfulness=_metric_summary([row.faithfulness for row in rows]),
+        answer_relevancy=_metric_summary([row.answer_relevancy for row in rows]),
+    )

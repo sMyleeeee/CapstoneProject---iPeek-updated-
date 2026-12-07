@@ -96,6 +96,19 @@ class VectorStoreService:
         exclude_source: str | None = None,
         college: str | None = None, year: int | None = None,
     ) -> list:
+        scored = await self.similarity_search_with_scores(
+            query, k, approved_sources, score_threshold,
+            exclude_source=exclude_source, college=college, year=year,
+        )
+        return [doc for doc, _ in scored]
+
+    async def similarity_search_with_scores(
+        self, query: str, k: int, approved_sources: set, score_threshold: float,
+        exclude_source: str | None = None,
+        college: str | None = None, year: int | None = None,
+    ) -> list[tuple]:
+        """Same retrieval as similarity_search but keep the cosine relevance
+        score so callers can compute paper-level relevance."""
         def _search():
             if not approved_sources:
                 return []
@@ -105,7 +118,10 @@ class VectorStoreService:
                     approved_sources, exclude_source, college, year,
                 ),
             )
-            return [doc for doc, score in docs_and_scores if score >= score_threshold]
+            return [
+                (doc, float(score)) for doc, score in docs_and_scores
+                if score >= score_threshold
+            ]
         return await asyncio.to_thread(_search)
 
 

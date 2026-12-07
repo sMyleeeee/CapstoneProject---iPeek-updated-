@@ -23,24 +23,22 @@ function safeStr(val) {
 /* ── Page init ───────────────────────────────────────────────────────────── */
 
 async function initPage() {
-  /* Verify real session — redirect to login if not logged in */
-  let me;
+  /* Verify real session — cached user paints at once, /auth/me revalidates */
+  const applyIdentity = user => {
+    applyNav(user.role);
+    const name = user.full_name || user.username || "User";
+    const avatarEl = document.getElementById("avatarEl");
+    const rolePill = document.getElementById("rolePill");
+    if (avatarEl) avatarEl.textContent = name.substring(0, 2).toUpperCase();
+    if (rolePill) rolePill.textContent =
+      user.role.charAt(0).toUpperCase() + user.role.slice(1);
+  };
   try {
-    me = await apiMe();
+    await apiSessionUser(applyIdentity);
   } catch {
-    window.location.replace("index.html");
+    apiLoginRedirect();
     return;
   }
-
-  /* Nav — shared logic, keeps every page's nav in sync automatically */
-  applyNav(me.role);
-
-  const name     = me.full_name || me.username || "User";
-  const avatarEl = document.getElementById("avatarEl");
-  const rolePill = document.getElementById("rolePill");
-  if (avatarEl) avatarEl.textContent = name.substring(0, 2).toUpperCase();
-  if (rolePill) rolePill.textContent =
-    me.role.charAt(0).toUpperCase() + me.role.slice(1);
 
   /* Show page now that auth confirmed and nav is correct */
   document.body.style.visibility = "visible";

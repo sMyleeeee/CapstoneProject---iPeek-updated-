@@ -6,8 +6,11 @@
  * Every exported function keeps a stable name/shape so page scripts
  * never talk to the raw backend directly — only to this file.
  *
- * TOKEN STORAGE: JWT stored in sessionStorage under "ipeek_token".
- * Cleared on logout via sessionStorage.clear().
+ * TOKEN STORAGE: JWT stored in localStorage under "ipeek_token" so every tab
+ * shares one login. A browser-session cookie ("ipeek_alive=1", no expiry)
+ * proves the browser was not closed; without it the token is discarded. The
+ * current user is cached in sessionStorage ("ipeek_me") for instant paint.
+ * clearClientState() removes all of it on logout, expiry and 401.
  *
  * ADDED: apiRequestOtp / apiVerifyOtp / apiRegister — the three calls
  * behind the new registration flow in login.js. Role is never sent by
@@ -52,7 +55,7 @@ function createSignOutButton() {
   button.classList.add("sign-out-btn");
   button.addEventListener("click", async () => {
     try { await apiLogout(); } catch {}
-    sessionStorage.clear();
+    clearClientState();
     window.location.replace("index.html");
   });
   return button;
@@ -295,10 +298,171 @@ function applyProfilePill() {
   wrapper.appendChild(existingRole);
 }
 
-/* ── Token helpers ───────────────────────────────────────────────────── */
+/* ── Session helpers ─────────────────────────────────────────────────── */
+
+const SESSION_TOKEN_KEY = "ipeek_token";
+const SESSION_USER_KEY  = "ipeek_me";
+const ALIVE_COOKIE      = "ipeek_alive";
+const SESSION_KEYS      = [SESSION_TOKEN_KEY, SESSION_USER_KEY, "ipeek_nav", "ipeek_ask_state", "ipeek_my_submissions_state", "role", "uid"];
+const SESSION_EXPIRY_WINDOW_MS = 5 * 60 * 1000;
+let _sessionEnded = false;
+
+function _storeToken(token) {
+  try { localStorage.setItem(SESSION_TOKEN_KEY, token); return; }
+  catch { /* Storage blocked: keep this tab working from session storage. */ }
+  try { sessionStorage.setItem(SESSION_TOKEN_KEY, token); } catch { /* No storage: requests will fail at the API. */ }
+}
 
 function _getToken() {
-  return sessionStorage.getItem("ipeek_token");
+  try { const token = localStorage.getItem(SESSION_TOKEN_KEY); if (token) return token; } catch {}
+  try { return sessionStorage.getItem(SESSION_TOKEN_KEY); } catch { return null; }
+}
+
+/* JWT `exp` in epoch milliseconds; the payload is only read locally for
+   timing, never logged or trusted for authorization. */
+function _tokenExpiry(token = _getToken()) {
+  try {
+    const part = token.split(".")[1];
+    if (!part) return null;
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")));
+    return typeof payload.exp === "number" ? payload.exp * 1000 : null;
+  } catch { return null; }
+}
+
+let _cookieSupport = null;
+function _cookieSecure() { return location.protocol === "https:" ? "; Secure" : ""; }
+function _cookiesAvailable() {
+  if (_cookieSupport !== null) return _cookieSupport;
+  try {
+    document.cookie = `ipeek_probe=1; Path=/; SameSite=Lax${_cookieSecure()}`;
+    _cookieSupport = document.cookie.split(";").some(part => part.trim() === "ipeek_probe=1");
+    document.cookie = `ipeek_probe=; Path=/; Max-Age=0; SameSite=Lax${_cookieSecure()}`;
+  } catch { _cookieSupport = false; }
+  return _cookieSupport;
+}
+/* A cookie with no expiry dies with the browser session; it carries no data. */
+function _hasAliveCookie() {
+  return document.cookie.split(";").some(part => part.trim() === `${ALIVE_COOKIE}=1`);
+}
+function _setAliveCookie() {
+  if (!_cookiesAvailable()) return;
+  document.cookie = `${ALIVE_COOKIE}=1; Path=/; SameSite=Lax${_cookieSecure()}`;
+}
+function _clearAliveCookie() {
+  document.cookie = `${ALIVE_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${_cookieSecure()}`;
+}
+
+function apiCachedUser() {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(SESSION_USER_KEY) || "null");
+    if (!cached?.user) return null;
+    const exp = _tokenExpiry();
+    if (exp === null || cached.exp !== exp || exp <= Date.now()) return null;
+    return cached.user;
+  } catch { return null; }
+}
+function _cacheUser(user) {
+  try {
+    sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify({ user, exp: _tokenExpiry(), savedAt: Date.now() }));
+  } catch { /* Cache is an optimization only. */ }
+}
+function _clearCachedUser() {
+  try { sessionStorage.removeItem(SESSION_USER_KEY); } catch {}
+}
+
+/* One place that ends a client session: token, cached user, nav snapshot,
+   Ask memory and the legacy role/uid keys, plus the browser-session marker. */
+function clearClientState() {
+  _sessionEnded = true;
+  try { SESSION_KEYS.forEach(key => sessionStorage.removeItem(key)); } catch {}
+  try { localStorage.removeItem(SESSION_TOKEN_KEY); } catch {}
+  _clearAliveCookie();
+  _renderedNavState = null;
+  _navIdentity = null;
+  // Pages can cancel requests that must not outlive the session (Ask eval).
+  try { window.dispatchEvent(new CustomEvent("ipeek:session-ended")); } catch {}
+}
+
+function apiLoginRedirect() {
+  if ((window.location.pathname.split("/").pop() || "index.html") === "index.html") return;
+  window.location.replace(_sessionEnded ? "index.html?expired=1" : "index.html");
+}
+
+/* Paint from the cached user first, then revalidate with /auth/me. The
+   callback runs immediately for a cache hit and again only if it changed. */
+function apiSessionUser(render) {
+  const cached = apiCachedUser();
+  if (!cached) return apiMe().then(user => { render?.(user); return user; });
+  render?.(cached);
+  apiMe()
+    .then(fresh => { if (JSON.stringify(fresh) !== JSON.stringify(cached)) render?.(fresh); })
+    .catch(() => { /* A 401 already clears client state in _apiFetch. */ });
+  return Promise.resolve(cached);
+}
+
+/* ── Sliding session (optional) ──────────────────────────────────────────
+   POST /auth/refresh accepts a still-valid token from an active user and
+   returns a new one with a fresh expiry. It is not a refresh token and it
+   creates no server-side session: a missing/expired token, a deactivated
+   account or a 401 ends the tab through _apiFetch. The tab refreshes about
+   every 30 minutes, only after recent activity and only while visible. */
+const SESSION_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
+const SESSION_ACTIVITY_WINDOW_MS  = 30 * 60 * 1000;
+let _lastSessionActivity  = Date.now();
+let _lastSessionRefresh   = Date.now();
+let _sessionRefreshInFlight = null;
+
+function _noteSessionActivity() { _lastSessionActivity = Date.now(); }
+
+function _resyncCachedUserExpiry() {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(SESSION_USER_KEY) || "null");
+    if (!cached?.user) return;
+    sessionStorage.setItem(
+      SESSION_USER_KEY,
+      JSON.stringify({ ...cached, exp: _tokenExpiry(), savedAt: Date.now() })
+    );
+  } catch { /* Cache is an optimization only. */ }
+}
+
+async function apiRefreshSession() {
+  const token = _getToken();
+  if (!token || _sessionEnded) return null;
+  const response = await _apiFetch(`${API_BASE}/auth/refresh`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    allowExpiring: true,
+  });
+  const data = await response.json();
+  // A logout or 401 while the request was in flight must win.
+  if (_sessionEnded || _getToken() !== token) return null;
+  if (!data?.access_token) throw new Error("Could not extend the session.");
+  _storeToken(data.access_token);
+  _resyncCachedUserExpiry();
+  _lastSessionRefresh = Date.now();
+  return data;
+}
+
+function _startSessionRefresh() {
+  if (!_getToken()) return;
+  ["pointerdown", "keydown", "scroll", "touchstart"]
+    .forEach(type => window.addEventListener(type, _noteSessionActivity, { passive: true }));
+  document.addEventListener("visibilitychange", _noteSessionActivity);
+  const tick = () => {
+    const active = Date.now() - _lastSessionActivity < SESSION_ACTIVITY_WINDOW_MS;
+    const exp = _tokenExpiry();
+    const due = Date.now() - _lastSessionRefresh >= SESSION_REFRESH_INTERVAL_MS ||
+      (exp !== null && exp - Date.now() < SESSION_REFRESH_INTERVAL_MS);
+    if (_getToken() && !_sessionEnded && active && due &&
+        document.visibilityState === "visible" && !_sessionRefreshInFlight) {
+      _sessionRefreshInFlight = apiRefreshSession()
+        .catch(() => { /* Retry on a later tick; only a 401 ends the session. */ })
+        .finally(() => { _sessionRefreshInFlight = null; });
+    }
+    window.setTimeout(tick, 60 * 1000);
+  };
+  window.setTimeout(tick, 60 * 1000);
 }
 
 function _authHeaders() {
@@ -321,13 +485,18 @@ async function apiLogin(username, password) {
   const d = await r.json();
   if (!r.ok) throw new Error(d.detail || "Login failed.");
 
-  sessionStorage.removeItem("ipeek_nav");
-  sessionStorage.setItem("ipeek_token", d.access_token);
+  _clearCachedUser();
+  try { sessionStorage.removeItem("ipeek_nav"); } catch {}
+  _sessionEnded = false;
+  _lastSessionActivity = Date.now();
+  _lastSessionRefresh = Date.now();
+  _storeToken(d.access_token);
+  _setAliveCookie();
   return { success: true, role: d.role, full_name: d.fullname };
 }
 
 function apiLogout() {
-  sessionStorage.clear();
+  clearClientState();
   return { success: true };
 }
 
@@ -335,7 +504,7 @@ async function apiMe() {
   const r = await _apiFetch(`${API_BASE}/auth/me`, { headers: _authHeaders() });
   const d = await r.json();
   if (!r.ok) throw new Error(d.detail || "Not logged in.");
-  return {
+  const user = {
     user_id:   d.id,
     username:  d.username,
     role:      d.role,
@@ -344,6 +513,8 @@ async function apiMe() {
     contact:   d.contact,
     department: d.department, college_id: d.college_id, college_code: d.college_code, landing: d.landing,
   };
+  _cacheUser(user);
+  return user;
 }
 
 async function apiUpdateProfile(fullName, email, contact, department) {
@@ -354,21 +525,38 @@ async function apiUpdateProfile(fullName, email, contact, department) {
   });
   const d = await r.json();
   if (!r.ok) throw new Error(d.detail || "Failed to update profile.");
-  return {
+  const user = {
     user_id: d.id, username: d.username, role: d.role,
     full_name: d.fullname, email: d.email, contact: d.contact, department: d.department, college_id: d.college_id, college_code: d.college_code, landing: d.landing,
   };
+  _cacheUser(user);
+  return user;
 }
 
-async function apiUpdatePassword(currentPassword, newPassword) {
-  const r = await _apiFetch(`${API_BASE}/auth/password`, {
-    method: "PUT",
+/* Logged-in password change: email OTP. A code requested here is only
+   valid for this purpose; the caller never chooses the destination email. */
+async function apiRequestChangePasswordOtp(currentPassword, signal) {
+  const r = await _apiFetch(`${API_BASE}/auth/change-password/request-otp`, {
+    method: "POST",
     headers: { "Content-Type": "application/json", ..._authHeaders() },
-    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    body: JSON.stringify({ current_password: currentPassword }),
+    signal,
   });
-  const d = await r.json();
-  if (!r.ok) throw new Error(d.detail || "Failed to update password.");
-  return d;
+  return r.json();
+}
+
+async function apiChangePassword(currentPassword, newPassword, otp, signal) {
+  const r = await _apiFetch(`${API_BASE}/auth/change-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ..._authHeaders() },
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+      otp,
+    }),
+    signal,
+  });
+  return r.json();
 }
 
 /* ── Registration (OTP flow) ────────────────────────────────────────── */
@@ -399,13 +587,19 @@ async function apiVerifyOtp(email, code) {
   return d;
 }
 
-async function apiRegister({ email, fullname, department }) {
+async function apiRegister({ email, fullname, department, accepted_terms }) {
   // No "password" field is ever sent — the server generates one after
-  // OTP verification and emails it to the verified address.
+  // OTP verification and emails it to the verified address. The backend
+  // rejects a missing or false accepted_terms with a 422.
   const r = await _apiFetch(`${API_BASE}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, fullname, department: department || null }),
+    body: JSON.stringify({
+      email,
+      fullname,
+      department: department || null,
+      accepted_terms: accepted_terms === true,
+    }),
   });
   const d = await r.json();
   if (!r.ok) throw new Error(d.detail || "Registration failed.");
@@ -477,13 +671,11 @@ async function apiGaps(researchId) {
   return d;
 }
 
-async function apiImrad(researchId) {
-  const r = await _apiFetch(`${API_BASE}/ai/${researchId}/imrad`, {
-    method: "POST", headers: _authHeaders(),
+async function apiImrad(researchId, signal) {
+  const response = await _apiFetch(`${API_BASE}/ai/${encodeURIComponent(researchId)}/imrad`, {
+    headers: _authHeaders(), signal,
   });
-  const d = await r.json();
-  if (!r.ok) throw new Error(d.detail || "IMRaD analysis failed.");
-  return d;
+  return response.json();
 }
 
 async function apiRefineAnalysis(researchId, query, target) {
@@ -658,11 +850,22 @@ function toast(msg, type = "info", duration = 3500) {
   setTimeout(() => el.remove(), duration);
 }
 async function _apiFetch(url, options = {}) {
-  const response = await fetch(url, options);
+  const { allowExpiring = false, ...init } = options;
+  const authenticated = new Headers(init.headers || {}).has("Authorization");
+  const exp = authenticated ? _tokenExpiry() : null;
+  if (!allowExpiring && exp !== null && exp - Date.now() < SESSION_EXPIRY_WINDOW_MS) {
+    // Finish the session before an action fails halfway through.
+    clearClientState();
+    window.location.replace("index.html?expired=1");
+    const ended = new Error("Session expired. Please log in again.");
+    ended.status = 401;
+    throw ended;
+  }
+  const response = await fetch(url, init);
   if (response.ok) return response;
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401 && new Headers(options.headers || {}).has("Authorization")) {
-    sessionStorage.clear(); window.location.replace("index.html?expired=1");
+  if (response.status === 401 && authenticated) {
+    clearClientState(); window.location.replace("index.html?expired=1");
   }
   let message = typeof data.detail === "string" ? data.detail : "Request failed. Please try again.";
   if (response.status === 422) message = "Please check the form values.";
@@ -670,6 +873,9 @@ async function _apiFetch(url, options = {}) {
   const error = new Error(message);
   error.status = response.status;
   error.reason = data.reason;
+  error.retryAfter = response.headers.get("Retry-After");
+  error.retryAfterSeconds = typeof data.retry_after_seconds === "number"
+    ? data.retry_after_seconds : null;
   throw error;
 }
 async function _apiJson(path, method = "GET", body, authenticated = true) {
@@ -767,8 +973,24 @@ function landingPage(me) {
 }
 const apiAskRepository = ({ query, college_id, year, context = [] }) =>
   _apiJson("/search/ask", "POST", { query, college_id, year, context });
+/* Librarian-only. The token is an opaque in-memory handle: callers must never
+   persist it, and the request can be aborted when its answer is replaced. */
+async function apiAskEvaluate(evalToken, signal) {
+  const response = await _apiFetch(`${API_BASE}/search/ask/evaluate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ..._authHeaders() },
+    body: JSON.stringify({ eval_token: evalToken }),
+    signal,
+  });
+  return response.json();
+}
 const apiDocumentById = async id => _mapResearch(await _apiJson(`/repository/${encodeURIComponent(id)}`));
-const apiReaderInfo = id => _apiJson(`/repository/${encodeURIComponent(id)}/reader`);
+async function apiReaderInfo(id, signal) {
+  const response = await _apiFetch(`${API_BASE}/repository/${encodeURIComponent(id)}/reader`, {
+    headers: _authHeaders(), signal,
+  });
+  return response.json();
+}
 async function apiReaderPage(id, page, signal) {
   const response = await _apiFetch(`${API_BASE}/repository/${encodeURIComponent(id)}/reader/pages/${page}`, {
     headers: _authHeaders(), signal,
@@ -778,3 +1000,18 @@ async function apiReaderPage(id, page, signal) {
   }
   return response.blob();
 }
+
+/* ── Browser-session guard ────────────────────────────────────────────── */
+/* Runs before any page script: a stored token without the session cookie
+   means the browser was closed since login, so the token is stale. */
+function _guardBrowserSession() {
+  if (!_getToken()) return;
+  if (!_cookiesAvailable()) return; // Cookies blocked: cannot prove a close.
+  const exp = _tokenExpiry();
+  const expiring = exp !== null && exp - Date.now() < SESSION_EXPIRY_WINDOW_MS;
+  if (_hasAliveCookie() && !expiring) return;
+  clearClientState();
+  apiLoginRedirect();
+}
+_guardBrowserSession();
+_startSessionRefresh();

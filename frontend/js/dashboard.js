@@ -45,16 +45,18 @@ function panelMessage(container, text, retry) {
   }
 }
 async function initPage() {
-  try {
-    const me = await apiMe();
-    if (me.role !== 'librarian') { location.replace(landingPage(me)); return; }
+  const applyIdentity = me => {
     applyNav(me.role);
     const name = me.full_name || me.username || 'Librarian';
     byDashboardId('greeting').textContent = `Welcome, ${name}.`;
     if (byDashboardId('avatarEl')) byDashboardId('avatarEl').textContent = name.substring(0, 2).toUpperCase();
-    if (byDashboardId('rolePill')) byDashboardId('rolePill').textContent = 'Librarian';
-    document.body.style.visibility = 'visible';
-  } catch { location.replace('index.html'); return; }
+    if (byDashboardId('rolePill')) byDashboardId('rolePill').textContent = me.role === 'librarian' ? 'Librarian' : me.role;
+  };
+  let me;
+  try { me = await apiSessionUser(applyIdentity); }
+  catch { apiLoginRedirect(); return; }
+  if (me.role !== 'librarian') { location.replace(landingPage(me)); return; }
+  document.body.style.visibility = 'visible';
   byDashboardId('refreshHealth').addEventListener('click', loadRepositoryStatus);
   byDashboardId('retryMetrics').addEventListener('click', loadDashboardMetrics);
   await Promise.allSettled([loadDashboardMetrics(), loadRecentSubmissions(), loadRepositoryStatus()]);

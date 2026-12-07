@@ -123,8 +123,15 @@
         <p style="font-size:0.8rem; color:var(--muted, #666); margin:10px 0 14px;">
           No password needed — after you verify your email, we'll generate one and send it to you.
         </p>
+        <div class="terms-row">
+          <label class="terms-agree" for="regTerms">
+            <input type="checkbox" id="regTerms" autocomplete="off">
+            <span>I have read and agree to the Terms and Agreement</span>
+          </label>
+          <button type="button" class="terms-link" id="openTermsLink">Terms and Agreement</button>
+        </div>
         <div class="err-box" id="regErr" role="status"></div>
-        <button type="submit" class="btn-sign" id="sendCodeBtn">Send Verification Code</button>
+        <button type="submit" class="btn-sign" id="sendCodeBtn" disabled>Send Verification Code</button>
         <div class="login-foot">
           Already have an account?
           <a href="#" id="showLoginLink">Sign in</a>
@@ -151,10 +158,31 @@
     </div>
   </div>
 
+  <dialog id="termsModal" aria-labelledby="termsTitle" class="modal-overlay" style="display:none;">
+    <div class="modal-box terms-modal-box">
+      <h3 class="modal-title" id="termsTitle">iPeek Terms and Agreement</h3>
+      <p class="modal-subtitle">By creating an account, you agree to follow these rules.</p>
+      <ol class="terms-list">
+        <li>Use only your own account. Do not share your password.</li>
+        <li>Upload only your own work, or work you have permission to submit.</li>
+        <li>The librarian reviews every submission and decides whether it is published.</li>
+        <li>When you upload, you choose either "Permit public viewing" or "Do not permit". Your choice is followed.</li>
+        <li>Papers in iPeek are for reading inside the system only. Do not download, copy, or share them.</li>
+        <li>Taking a photo or screenshot of an opened paper is not allowed. It is a serious violation of university policy, and anyone found doing it will be reported to the university.</li>
+        <li>AI answers can contain mistakes. Check them against the paper.</li>
+        <li>The librarian may deactivate an account that breaks these rules.</li>
+      </ol>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="closeTermsBtn">Close</button>
+      </div>
+    </div>
+  </dialog>
+
   <div class="toast-wrap" id="toasts"></div>
 
   <script src="js/page-fade.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/keyboard.js"></script>
   <script src="js/login.js"></script>
   <script src="js/login-motion.js"></script>
 

@@ -22,7 +22,6 @@
     <div class="nav-right">
       <a href="profile.html" class="avatar" id="avatarEl" title="View Profile"></a>
       <span class="role-pill" id="rolePill"></span>
-      <button class="btn btn-ghost btn-sm" onclick="logout()">Sign Out</button>
     </div>
   </nav>
 
@@ -139,15 +138,16 @@
           <div class="consent-options">
             <label class="consent-option">
               <input type="radio" name="publicPdfConsent" value="true" onchange="onConsentChange(this)">
-              <span>I permit public viewing</span>
+              <span>Permit public viewing</span>
             </label>
             <label class="consent-option">
               <input type="radio" name="publicPdfConsent" value="false" onchange="onConsentChange(this)">
-              <span>I do not permit public viewing</span>
+              <span>Do not permit public viewing</span>
             </label>
           </div>
 
           <div class="consent-hint" id="consentHint">Select one option to continue.</div>
+          <p class="consent-hint">The librarian reviews every submission and decides whether it is published.</p>
         </div>
 
         <div id="step3Status" role="status" style="display:none;" class="mt-md"></div>
@@ -173,14 +173,6 @@
   <script src="js/motion.js"></script>
   <script src="js/consent-text.js"></script>
   <script src="js/upload.js"></script>
-
-  <script>
-    async function logout() {
-      try { await apiLogout(); } catch {}
-      sessionStorage.clear();
-      window.location.replace("index.html");
-    }
-  </script>
 
 </body>
 </html>
